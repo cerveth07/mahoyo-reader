@@ -63,6 +63,88 @@ bool transformVertex(IDirect3DDevice9*d,const float*p,bool rhw,PointUV&v){
     float q[4]={p[0],p[1],p[2],1};for(auto&m:matrices){float r[4]={};for(int j=0;j<4;j++)for(int k=0;k<4;k++)r[j]+=q[k]*m.m[k][j];memcpy(q,r,sizeof(q));}
     if(fabsf(q[3])<1e-6f)return false;D3DVIEWPORT9 vp{};d->GetViewport(&vp);v.x=vp.X+(q[0]/q[3]+1)*vp.Width/2;v.y=vp.Y+(1-q[1]/q[3])*vp.Height/2;return std::isfinite(v.x)&&std::isfinite(v.y);
 }
+struct DrawGeometry{
+    PointUV points[8]{};
+    UINT count=0,alphaMin=255,alphaMax=0;
+    mh::Box box;
+};
+bool readDrawGeometry(IDirect3DDevice9* d,const void* data,UINT stride,UINT count,UINT stage,bool requireUV,DrawGeometry& out){
+    if(!data||stride<16||stride>256||count<3||!readable(data,size_t(stride)*std::min(count,8u)))return false;
+    DWORD fvf{};d->GetFVF(&fvf);
+    unsigned posOffset=0,uvOffset=0,colorOffset=0;
+    bool rhw=false,formatOK=false,hasColor=false;
+    if(fvf){
+        DWORD position=fvf&D3DFVF_POSITION_MASK;
+        rhw=position==D3DFVF_XYZRHW;
+        unsigned floats=rhw?4:position==D3DFVF_XYZ?3:0;
+        UINT texCount=(fvf&D3DFVF_TEXCOUNT_MASK)>>D3DFVF_TEXCOUNT_SHIFT;
+        DWORD coordIndex=0;d->GetTextureStageState(stage,D3DTSS_TEXCOORDINDEX,&coordIndex);
+        coordIndex&=0xffff;if(coordIndex>=texCount)coordIndex=0;
+        if(floats){
+            uvOffset=floats*4;
+            if(fvf&D3DFVF_NORMAL)uvOffset+=12;
+            if(fvf&D3DFVF_PSIZE)uvOffset+=4;
+            if(fvf&D3DFVF_DIFFUSE){hasColor=true;colorOffset=uvOffset;uvOffset+=4;}
+            if(fvf&D3DFVF_SPECULAR)uvOffset+=4;
+            for(UINT j=0;j<coordIndex;j++){
+                UINT code=(fvf>>(16+j*2))&3;
+                uvOffset+=code==0?8:code==1?12:code==2?16:4;
+            }
+            formatOK=texCount>0||!requireUV;
+        }
+    }else{
+        IDirect3DVertexDeclaration9* decl{};
+        if(SUCCEEDED(d->GetVertexDeclaration(&decl))&&decl){
+            D3DVERTEXELEMENT9 elements[MAXD3DDECLLENGTH+1];UINT n=MAXD3DDECLLENGTH+1;
+            if(SUCCEEDED(decl->GetDeclaration(elements,&n))){
+                bool pos=false,tex=false;
+                for(UINT i=0;i<n;i++){
+                    auto e=elements[i];if(e.Stream!=0)continue;
+                    if(e.Usage==D3DDECLUSAGE_POSITIONT||e.Usage==D3DDECLUSAGE_POSITION){
+                        posOffset=e.Offset;rhw=e.Usage==D3DDECLUSAGE_POSITIONT;
+                        pos=e.Type==D3DDECLTYPE_FLOAT3||e.Type==D3DDECLTYPE_FLOAT4;
+                    }
+                    if(e.Usage==D3DDECLUSAGE_TEXCOORD&&e.UsageIndex==0&&e.Type==D3DDECLTYPE_FLOAT2){uvOffset=e.Offset;tex=true;}
+                    if(e.Usage==D3DDECLUSAGE_COLOR&&e.UsageIndex==0&&e.Type==D3DDECLTYPE_D3DCOLOR){colorOffset=e.Offset;hasColor=true;}
+                }
+                formatOK=pos&&(tex||!requireUV);
+            }
+            decl->Release();
+        }
+    }
+    if(!formatOK||(requireUV&&uvOffset+8>stride)||posOffset+12>stride)return false;
+    out.count=std::min(count,8u);
+    float minx=1e9f,miny=1e9f,maxx=-1e9f,maxy=-1e9f;
+    for(UINT i=0;i<out.count;i++){
+        const auto* p=static_cast<const uint8_t*>(data)+i*stride;
+        auto& point=out.points[i];
+        float xyz[4]={};
+        memcpy(xyz,p+posOffset,std::min(16u,stride-posOffset));
+        if(!transformVertex(d,xyz,rhw,point))return false;
+        if(uvOffset+8<=stride)memcpy(&point.u,p+uvOffset,8);
+        if(requireUV&&(!std::isfinite(point.u)||!std::isfinite(point.v)))return false;
+        minx=std::min(minx,point.x);miny=std::min(miny,point.y);
+        maxx=std::max(maxx,point.x);maxy=std::max(maxy,point.y);
+        UINT alpha=hasColor&&colorOffset+4<=stride?read<DWORD>(p,colorOffset)>>24:255;
+        out.alphaMin=std::min(out.alphaMin,alpha);out.alphaMax=std::max(out.alphaMax,alpha);
+    }
+    if(minx< -100000||maxx>100000||miny< -100000||maxy>100000)return false;
+    out.box={int(floorf(minx)),int(floorf(miny)),int(ceilf(maxx)),int(ceilf(maxy))};
+    return true;
+}
+Affine uvProjection(const DrawGeometry& geometry){
+    for(UINT i=1;i+1<geometry.count;i++){
+        auto p=geometry.points[0],q=geometry.points[i],r=geometry.points[i+1];
+        float du=q.u-p.u,dv=q.v-p.v,eu=r.u-p.u,ev=r.v-p.v,det=du*ev-eu*dv;
+        if(fabsf(det)<1e-8f)continue;
+        Affine m;
+        m.a=((q.x-p.x)*ev-(r.x-p.x)*dv)/det;m.b=(du*(r.x-p.x)-eu*(q.x-p.x))/det;m.c=p.x-m.a*p.u-m.b*p.v;
+        m.d=((q.y-p.y)*ev-(r.y-p.y)*dv)/det;m.e=(du*(r.y-p.y)-eu*(q.y-p.y))/det;m.f=p.y-m.d*p.u-m.e*p.v;
+        m.valid=fabsf(m.a*m.e-m.b*m.d)>=1e-4f;
+        return m;
+    }
+    return {};
+}
 bool occludesText(const std::vector<mh::Box>&rows,mh::Box draw){
     long long total=0,covered=0;bool coveredLine=false;
     int drawW=std::max(0,draw.r-draw.l),drawH=std::max(0,draw.b-draw.t);
@@ -91,22 +173,22 @@ int stageAlpha(DWORD operation,int first,int second){
         default:return -1;
     }
 }
-bool fixedAlphaIsZero(IDirect3DDevice9* d,UINT alphaMin,UINT alphaMax){
+int fixedAlpha(IDirect3DDevice9* d,UINT alphaMin,UINT alphaMax,int opaqueTextureStage=-1){
     IDirect3DPixelShader9* shader{};
-    if(FAILED(d->GetPixelShader(&shader)))return false;
-    if(shader){shader->Release();return false;}
+    if(FAILED(d->GetPixelShader(&shader)))return -1;
+    if(shader){shader->Release();return -1;}
     DWORD factor=0;
-    if(FAILED(d->GetRenderState(D3DRS_TEXTUREFACTOR,&factor)))return false;
+    if(FAILED(d->GetRenderState(D3DRS_TEXTUREFACTOR,&factor)))return -1;
     int diffuse=alphaMin==alphaMax?static_cast<int>(alphaMax):-1;
     int current=diffuse;
     for(DWORD stage=0;stage<8;++stage){
         DWORD colorOp=0,op=0,first=0,second=0,result=0;
-        if(FAILED(d->GetTextureStageState(stage,D3DTSS_COLOROP,&colorOp)))return false;
+        if(FAILED(d->GetTextureStageState(stage,D3DTSS_COLOROP,&colorOp)))return -1;
         if(colorOp==D3DTOP_DISABLE)break;
         if(FAILED(d->GetTextureStageState(stage,D3DTSS_ALPHAOP,&op)) ||
            FAILED(d->GetTextureStageState(stage,D3DTSS_RESULTARG,&result)) ||
            FAILED(d->GetTextureStageState(stage,D3DTSS_ALPHAARG1,&first)) ||
-           FAILED(d->GetTextureStageState(stage,D3DTSS_ALPHAARG2,&second)))return false;
+           FAILED(d->GetTextureStageState(stage,D3DTSS_ALPHAARG2,&second)))return -1;
         if(result!=D3DTA_CURRENT)continue;
         auto value=[&](DWORD arg){
             int alpha=-1;
@@ -114,13 +196,27 @@ bool fixedAlphaIsZero(IDirect3DDevice9* d,UINT alphaMin,UINT alphaMax){
                 case D3DTA_TFACTOR:alpha=int(factor>>24);break;
                 case D3DTA_DIFFUSE:alpha=diffuse;break;
                 case D3DTA_CURRENT:alpha=current;break;
+                case D3DTA_TEXTURE:if(int(stage)==opaqueTextureStage)alpha=255;break;
             }
             return (arg&D3DTA_COMPLEMENT) && alpha>=0?255-alpha:alpha;
         };
         current=stageAlpha(op,value(first),value(second));
     }
-    return current==0;
+    return current;
 }
+bool fixedAlphaIsZero(IDirect3DDevice9* d,UINT alphaMin,UINT alphaMax){return fixedAlpha(d,alphaMin,alphaMax)==0;}
+
+struct CgProfile;
+struct CgDraw{
+    const CgProfile* profile{};
+    Affine transform;
+    mh::Box visible;
+    UINT alpha=0;
+};
+CgDraw captureCg(IDirect3DDevice9* d,const void* data,UINT stride,UINT count);
+HRESULT finishCgDraw(IDirect3DDevice9* d,HRESULT result,const CgDraw& cg);
+void copyCgTag(IDirect3DBaseTexture9* source,IDirect3DBaseTexture9* destination);
+void clearCgTextures();
 void captureVertices(IDirect3DDevice9*d,const void*data,UINT stride,UINT count){
     if(insideOverlay||!data||stride<16||stride>256||count<3||!readable(data,(size_t)stride*std::min(count,8u)))return;
     StudyFpScope fp;
@@ -134,16 +230,11 @@ void captureVertices(IDirect3DDevice9*d,const void*data,UINT stride,UINT count){
     // must not run on a released temporary interface.
     IDirect3DSurface9*target{},*back{};if(FAILED(d->GetRenderTarget(0,&target))||!target)return;bool direct=SUCCEEDED(d->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back))&&target==back;
     struct SurfaceRef{IDirect3DSurface9*p;~SurfaceRef(){p->Release();}}targetRef{target};auto targetIdentity=target;if(back)back->Release();
-    DWORD fvf{};d->GetFVF(&fvf);unsigned posOffset=0,uvOffset=0,colorOffset=0;bool rhw=false,formatOK=false,hasColor=false;
-    if(fvf){DWORD position=fvf&D3DFVF_POSITION_MASK;rhw=position==D3DFVF_XYZRHW;unsigned floats=rhw?4:position==D3DFVF_XYZ?3:0;UINT texCount=(fvf&D3DFVF_TEXCOUNT_MASK)>>D3DFVF_TEXCOUNT_SHIFT;DWORD coordIndex=0;d->GetTextureStageState(sourceStage,D3DTSS_TEXCOORDINDEX,&coordIndex);coordIndex&=0xffff;if(coordIndex>=texCount)coordIndex=0;if(floats){uvOffset=floats*4;if(fvf&D3DFVF_NORMAL)uvOffset+=12;if(fvf&D3DFVF_PSIZE)uvOffset+=4;if(fvf&D3DFVF_DIFFUSE){hasColor=true;colorOffset=uvOffset;uvOffset+=4;}if(fvf&D3DFVF_SPECULAR)uvOffset+=4;for(UINT j=0;j<coordIndex;j++){UINT code=(fvf>>(16+j*2))&3;uvOffset+=code==0?8:code==1?12:code==2?16:4;}formatOK=texCount>0||!owner;}}
-    else{
-        IDirect3DVertexDeclaration9*decl{};if(SUCCEEDED(d->GetVertexDeclaration(&decl))&&decl){D3DVERTEXELEMENT9 elements[MAXD3DDECLLENGTH+1];UINT n=MAXD3DDECLLENGTH+1;if(SUCCEEDED(decl->GetDeclaration(elements,&n))){bool pos=false,tex=false;for(UINT i=0;i<n;i++){auto e=elements[i];if(e.Stream!=0)continue;if(e.Usage==D3DDECLUSAGE_POSITIONT||e.Usage==D3DDECLUSAGE_POSITION){posOffset=e.Offset;rhw=e.Usage==D3DDECLUSAGE_POSITIONT;pos=e.Type==D3DDECLTYPE_FLOAT3||e.Type==D3DDECLTYPE_FLOAT4;}if(e.Usage==D3DDECLUSAGE_TEXCOORD&&e.UsageIndex==0&&e.Type==D3DDECLTYPE_FLOAT2){uvOffset=e.Offset;tex=true;}if(e.Usage==D3DDECLUSAGE_COLOR&&e.UsageIndex==0&&e.Type==D3DDECLTYPE_D3DCOLOR){colorOffset=e.Offset;hasColor=true;}}formatOK=pos&&(tex||!owner);}decl->Release();}
-    }
-    if(!formatOK||(owner&&uvOffset+8>stride)||posOffset+12>stride)return;
-    PointUV v[8];UINT n=std::min(count,8u),alphaMin=255,alphaMax=0;float minx=1e9f,miny=1e9f,maxx=-1e9f,maxy=-1e9f;
-    for(UINT i=0;i<n;i++){auto p=(const uint8_t*)data+i*stride;float xyz[4]={};memcpy(xyz,p+posOffset,std::min(16u,stride-posOffset));if(!transformVertex(d,xyz,rhw,v[i]))return;if(uvOffset+8<=stride)memcpy(&v[i].u,p+uvOffset,8);minx=std::min(minx,v[i].x);miny=std::min(miny,v[i].y);maxx=std::max(maxx,v[i].x);maxy=std::max(maxy,v[i].y);UINT alpha=255;if(hasColor&&colorOffset+4<=stride)alpha=read<DWORD>(p,colorOffset)>>24;alphaMin=std::min(alphaMin,alpha);alphaMax=std::max(alphaMax,alpha);}
-    if(!std::isfinite(minx)||!std::isfinite(maxx)||minx< -100000||maxx>100000||miny< -100000||maxy>100000)return;
-    mh::Box drawBox{(int)floorf(minx),(int)floorf(miny),(int)ceilf(maxx),(int)ceilf(maxy)};DWORD blending=0;d->GetRenderState(D3DRS_ALPHABLENDENABLE,&blending);
+    DrawGeometry geometry;
+    if(!readDrawGeometry(d,data,stride,count,sourceStage,owner!=nullptr,geometry))return;
+    const auto drawBox=geometry.box;
+    const auto alphaMin=geometry.alphaMin,alphaMax=geometry.alphaMax;
+    DWORD blending=0;d->GetRenderState(D3DRS_ALPHABLENDENABLE,&blending);
     if(debugDrawCapture){if(debugDraws.size()<384){std::ostringstream o;D3DSURFACE_DESC td{};target->GetDesc(&td);o<<"{\"frame\":"<<frameNo<<",\"sequence\":"<<drawSequence<<",\"stage\":"<<sourceStage<<",\"samplers\":"<<samplers<<",\"knownText\":"<<(owner?"true":"false")<<",\"direct\":"<<(direct?"true":"false")<<",\"target\":\""<<target<<"\",\"size\":["<<td.Width<<','<<td.Height<<"],\"box\":["<<drawBox.l<<','<<drawBox.t<<','<<drawBox.r<<','<<drawBox.b<<"],\"alpha\":["<<alphaMin<<','<<alphaMax<<"],\"blend\":"<<blending<<'}';debugDraws.push_back(o.str());}else debugDrawsTruncated=true;}
     if(!owner){
         // A menu/fade quad drawn after the text into the same surface hides the
@@ -152,26 +243,42 @@ void captureVertices(IDirect3DDevice9*d,const void*data,UINT stride,UINT count){
         if(alphaMax>0||!blending)for(auto&[_,l]:layers){auto prior=l.surfaces.find(target);if(prior==l.surfaces.end()||prior->second.second!=frameNo||!l.gpuW||!l.gpuH)continue;std::vector<mh::Box> rows;for(auto&a:l.pageAnnotations)for(auto b:a.body)rows.push_back(mapBox(prior->second.first,b,l.gpuW,l.gpuH));if(occludesText(rows,drawBox))l.occludedFrame=frameNo;}
         return;
     }
-    for(UINT i=1;i+1<n;i++){
-        auto p=v[0],q=v[i],r=v[i+1];float du=q.u-p.u,dv=q.v-p.v,eu=r.u-p.u,ev=r.v-p.v,det=du*ev-eu*dv;if(fabsf(det)<1e-8f)continue;
-        Affine m;m.a=((q.x-p.x)*ev-(r.x-p.x)*dv)/det;m.b=(du*(r.x-p.x)-eu*(q.x-p.x))/det;m.c=p.x-m.a*p.u-m.b*p.v;m.d=((q.y-p.y)*ev-(r.y-p.y)*dv)/det;m.e=(du*(r.y-p.y)-eu*(q.y-p.y))/det;m.f=p.y-m.d*p.u-m.e*p.v;m.valid=true;
-        auto&l=layer->second;if(fabsf(m.a*m.e-m.b*m.d)<1e-4f)return;
-        m=compose(m,sourceTransform);
-        UINT alpha=blending?alphaMax:255;
-        if(blending && fixedAlphaIsZero(d,alphaMin,alphaMax))alpha=0;
-        surfaceMapping(l,targetIdentity,m,direct,(alpha*sourceAlpha+127)/255);return;
-    }
+    auto m=uvProjection(geometry);
+    if(!m.valid)return;
+    m=compose(m,sourceTransform);
+    UINT alpha=blending?alphaMax:255;
+    if(blending&&fixedAlphaIsZero(d,alphaMin,alphaMax))alpha=0;
+    surfaceMapping(layer->second,targetIdentity,m,direct,(alpha*sourceAlpha+127)/255);
 }
 UINT vertexCount(D3DPRIMITIVETYPE t,UINT p){switch(t){case D3DPT_TRIANGLELIST:return p*3;case D3DPT_TRIANGLESTRIP:case D3DPT_TRIANGLEFAN:return p+2;default:return 0;}}
-HRESULT WINAPI onDrawUP(IDirect3DDevice9*d,D3DPRIMITIVETYPE t,UINT p,const void*v,UINT stride){if(!insideOverlay)captureVertices(d,v,stride,vertexCount(t,p));return originalDrawUP(d,t,p,v,stride);}
-HRESULT WINAPI onDrawIUP(IDirect3DDevice9*d,D3DPRIMITIVETYPE t,UINT min,UINT n,UINT p,const void*idx,D3DFORMAT format,const void*v,UINT stride){if(!insideOverlay)captureVertices(d,v,stride,n);return originalDrawIUP(d,t,min,n,p,idx,format,v,stride);}
-void captureBuffer(IDirect3DDevice9*d,UINT start,UINT n){
-    if(insideOverlay||n<3||n>100000)return;
+HRESULT WINAPI onDrawUP(IDirect3DDevice9*d,D3DPRIMITIVETYPE t,UINT p,const void*v,UINT stride){
+    const UINT n=vertexCount(t,p);
+    auto cg=captureCg(d,v,stride,n);
+    captureVertices(d,v,stride,n);
+    return finishCgDraw(d,originalDrawUP(d,t,p,v,stride),cg);
+}
+HRESULT WINAPI onDrawIUP(IDirect3DDevice9*d,D3DPRIMITIVETYPE t,UINT min,UINT n,UINT p,const void*idx,D3DFORMAT format,const void*v,UINT stride){
+    const auto* vertices=v?static_cast<const uint8_t*>(v)+size_t(min)*stride:nullptr;
+    auto cg=captureCg(d,vertices,stride,n);
+    captureVertices(d,vertices,stride,n);
+    return finishCgDraw(d,originalDrawIUP(d,t,min,n,p,idx,format,v,stride),cg);
+}
+CgDraw captureBuffer(IDirect3DDevice9*d,UINT start,UINT n){
+    if(insideOverlay||n<3||n>100000)return {};
     std::lock_guard<std::recursive_mutex>guard(stateMutex);
-    if(gpuLayers.empty())return;
-    IDirect3DVertexBuffer9*vb{};UINT offset{},stride{};if(FAILED(d->GetStreamSource(0,&vb,&offset,&stride))||!vb||stride==0){if(vb)vb->Release();return;}
+    if(gpuLayers.empty()&&!ready)return {};
+    IDirect3DVertexBuffer9*vb{};UINT offset{},stride{};if(FAILED(d->GetStreamSource(0,&vb,&offset,&stride))||!vb||stride==0){if(vb)vb->Release();return {};}
     uint64_t bytes=(uint64_t)stride*std::min(n,8u),at=(uint64_t)offset+(uint64_t)start*stride;
-    auto it=vertexBuffers.find(vb);if(it!=vertexBuffers.end()&&at+bytes<=it->second.bytes.size()){it->second.used=frameNo;captureVertices(d,it->second.bytes.data()+at,stride,n);}vb->Release();
+    CgDraw cg;
+    auto it=vertexBuffers.find(vb);
+    if(it!=vertexBuffers.end()&&at+bytes<=it->second.bytes.size()){
+        it->second.used=frameNo;
+        auto* data=it->second.bytes.data()+at;
+        cg=captureCg(d,data,stride,n);
+        captureVertices(d,data,stride,n);
+    }
+    vb->Release();
+    return cg;
 }
 constexpr size_t vbEntryLimit=512, vbShadowByteLimit=32u*1024*1024;
 void trackVertexBuffer(IDirect3DVertexBuffer9*vb,UINT size){
@@ -200,10 +307,26 @@ HRESULT WINAPI onVBUnlock(IDirect3DVertexBuffer9*vb){
 HRESULT WINAPI onCreateVB(IDirect3DDevice9*d,UINT size,DWORD usage,DWORD fvf,D3DPOOL pool,IDirect3DVertexBuffer9**out,HANDLE*shared){
     HRESULT hr=originalCreateVB(d,size,usage,fvf,pool,out,shared);if(SUCCEEDED(hr)&&out&&*out&&size<=8*1024*1024){std::lock_guard<std::recursive_mutex>guard(stateMutex);trackVertexBuffer(*out,size);auto v=*(void***)*out;if(!originalVBLock&&MH_CreateHook(v[11],(void*)onVBLock,(void**)&originalVBLock)==MH_OK)MH_EnableHook(v[11]);if(!originalVBUnlock&&MH_CreateHook(v[12],(void*)onVBUnlock,(void**)&originalVBUnlock)==MH_OK)MH_EnableHook(v[12]);}return hr;
 }
-HRESULT WINAPI onDraw(IDirect3DDevice9*d,D3DPRIMITIVETYPE t,UINT start,UINT p){captureBuffer(d,start,vertexCount(t,p));return originalDraw(d,t,start,p);}
-HRESULT WINAPI onDrawI(IDirect3DDevice9*d,D3DPRIMITIVETYPE t,INT base,UINT min,UINT n,UINT start,UINT p){if(base>=0)captureBuffer(d,(UINT)base+min,n);return originalDrawI(d,t,base,min,n,start,p);}
+HRESULT WINAPI onDraw(IDirect3DDevice9*d,D3DPRIMITIVETYPE t,UINT start,UINT p){
+    auto cg=captureBuffer(d,start,vertexCount(t,p));
+    return finishCgDraw(d,originalDraw(d,t,start,p),cg);
+}
+HRESULT WINAPI onDrawI(IDirect3DDevice9*d,D3DPRIMITIVETYPE t,INT base,UINT min,UINT n,UINT start,UINT p){
+    auto cg=base>=0?captureBuffer(d,UINT(base)+min,n):CgDraw{};
+    return finishCgDraw(d,originalDrawI(d,t,base,min,n,start,p),cg);
+}
 HRESULT WINAPI onUpdateTexture(IDirect3DDevice9*d,IDirect3DBaseTexture9*source,IDirect3DBaseTexture9*destination){
-    HRESULT hr=originalUpdateTexture(d,source,destination);if(SUCCEEDED(hr)&&destination&&destination->GetType()==D3DRTYPE_TEXTURE){std::lock_guard<std::recursive_mutex>guard(stateMutex);auto it=gpuLayers.find((IDirect3DTexture9*)source);if(it!=gpuLayers.end()){auto layer=layers.find(it->second);if(layer!=layers.end())rememberTexture(layer->second,(IDirect3DTexture9*)destination);}}return hr;
+    HRESULT hr=originalUpdateTexture(d,source,destination);
+    if(SUCCEEDED(hr)&&destination&&destination->GetType()==D3DRTYPE_TEXTURE){
+        std::lock_guard<std::recursive_mutex>guard(stateMutex);
+        copyCgTag(source,destination);
+        auto it=gpuLayers.find((IDirect3DTexture9*)source);
+        if(it!=gpuLayers.end()){
+            auto layer=layers.find(it->second);
+            if(layer!=layers.end())rememberTexture(layer->second,(IDirect3DTexture9*)destination);
+        }
+    }
+    return hr;
 }
 HRESULT WINAPI onStretch(IDirect3DDevice9*d,IDirect3DSurface9*source,const RECT*sourceRect,IDirect3DSurface9*destination,const RECT*destinationRect,D3DTEXTUREFILTERTYPE filter){
     HRESULT hr=originalStretch(d,source,sourceRect,destination,destinationRect,filter);if(FAILED(hr))return hr;
@@ -224,24 +347,28 @@ void quad(IDirect3DDevice9*d,float x,float y,float w,float h,D3DCOLOR c,IDirect3
 }
 void releaseTooltip(){if(tooltipTexture){tooltipTexture->Release();tooltipTexture=nullptr;}tooltipKey.clear();tooltipW=tooltipH=0;}
 bool readingBubble(const Word& w){return w.level==L"补注"&&w.definition.empty();}
-mh::Box editInCard{},rangeInCard{},saveInCard{};
-std::wstring wordActionLabel(const Word& w){
-    if(w.level==L"生词本"||w.level==L"已掌握")return L"编辑释义";
+mh::Box editInCard{},extraInCard{},rangeInCard{},saveInCard{};
+bool savedWord(const Word& w){return w.level==L"生词本"||w.level==L"已掌握";}
+std::wstring wordActionLabel(const Word& w){return savedWord(w)?L"编辑释义":L"加入生词本";}
+const wchar_t* extraWordLabel(const Word& w,bool originalForm=false){
+    if(originalForm)return L"原型词卡";
+    if(savedWord(w))return L"";
     std::wistringstream lines(w.definition);std::wstring line;
-    while(std::getline(lines,line))if(!line.empty()&&line.find(L"辞書形：")!=0&&line.find(L"原作注音：")!=0)return L"加入生词本";
-    return L"补释义";
+    while(std::getline(lines,line))if(!line.empty()&&line.find(L"辞書形：")!=0&&line.find(L"原作注音：")!=0)return L"补释义";
+    return L"查词";
 }
-bool setTooltip(IDirect3DDevice9*d,const Word&w,int scale,mh::CardContent content){
+bool setTooltip(IDirect3DDevice9*d,const Word&w,int scale,mh::CardContent content,bool originalForm=false){
     const bool actions=content==mh::CardContent::Word;
-    auto key=w.term+L"\n"+w.reading+L"\n"+w.pos+L"\n"+w.definition+L"\n"+w.level+L"\n"+w.pitch+L"\n"+std::to_wstring(scale)+(actions?L"+":L"");if(key==tooltipKey&&tooltipTexture)return true;
+    const auto secondary=actions?extraWordLabel(w,originalForm):L"";
+    auto key=w.term+L"\n"+w.reading+L"\n"+w.pos+L"\n"+w.definition+L"\n"+w.level+L"\n"+w.pitch+L"\n"+std::to_wstring(scale)+(actions?L"+":L"")+secondary;if(key==tooltipKey&&tooltipTexture)return true;
     releaseTooltip();
     const auto primary=actions?wordActionLabel(w):L"";
     const bool compact=readingBubble(w);
     auto r=compact?mh::makeReadingBubble(w.term,w.reading,scale):
-        mh::makeTooltip(w.term,w.reading,w.pos,w.definition,w.level==L"补注"?L"":w.level,w.pitch,420*scale/100,scale,content,primary);
+        mh::makeTooltip(w.term,w.reading,w.pos,w.definition,w.level==L"补注"?L"":w.level,w.pitch,420*scale/100,scale,content,primary,secondary);
     if(r.w<1||r.h<1||r.pixels.empty())return false;
-    editInCard={};rangeInCard={};saveInCard={};
-    if(actions)r=mh::withWordActions(r,primary,scale,editInCard,rangeInCard,saveInCard,compact);
+    editInCard={};extraInCard={};rangeInCard={};saveInCard={};
+    if(actions)r=mh::withWordActions(r,primary,secondary,scale,editInCard,extraInCard,rangeInCard,saveInCard,compact);
     mh::roundCardCorners(r,scale);
     if(FAILED(d->CreateTexture(r.w,r.h,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tooltipTexture,nullptr)))return false;
     D3DLOCKED_RECT lock{};if(FAILED(tooltipTexture->LockRect(0,&lock,nullptr,0))){releaseTooltip();return false;}
@@ -250,6 +377,13 @@ bool setTooltip(IDirect3DDevice9*d,const Word&w,int scale,mh::CardContent conten
 // Sample the actual window key events. Frame polling can miss a short press
 // when the novel waits on a stationary page or the renderer loses focus.
 #include "reading_controls.inc"
+void setReadingRenderState(IDirect3DDevice9* d,bool respectOriginalClip){
+    d->SetVertexShader(nullptr);d->SetPixelShader(nullptr);d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);d->SetRenderState(D3DRS_ZENABLE,FALSE);d->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);d->SetRenderState(D3DRS_LIGHTING,FALSE);if(!respectOriginalClip){d->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);d->SetRenderState(D3DRS_STENCILENABLE,FALSE);}d->SetRenderState(D3DRS_FOGENABLE,FALSE);d->SetRenderState(D3DRS_COLORWRITEENABLE,15);d->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,FALSE);d->SetRenderState(D3DRS_BLENDOP,D3DBLENDOP_ADD);d->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);d->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);d->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);d->SetRenderState(D3DRS_ALPHATESTENABLE,FALSE);
+    d->SetSamplerState(0,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP);
+    d->SetSamplerState(0,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP);
+    d->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_MODULATE);d->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE);d->SetTextureStageState(0,D3DTSS_COLORARG2,D3DTA_DIFFUSE);d->SetTextureStageState(0,D3DTSS_ALPHAOP,D3DTOP_MODULATE);d->SetTextureStageState(0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);d->SetTextureStageState(0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE);d->SetTextureStageState(0,D3DTSS_TEXCOORDINDEX,0);d->SetTextureStageState(0,D3DTSS_TEXTURETRANSFORMFLAGS,D3DTTFF_DISABLE);d->SetTextureStageState(1,D3DTSS_COLOROP,D3DTOP_DISABLE);d->SetTextureStageState(1,D3DTSS_ALPHAOP,D3DTOP_DISABLE);d->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);d->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR);
+}
+#include "cg_captions.inc"
 #include "reading_orb.inc"
 #include "reading_buttons.inc"
 constexpr wchar_t originalProcProperty[]=L"MahoyoYomibito.OriginalWindowProc";
@@ -276,8 +410,16 @@ LRESULT CALLBACK studyWindowMessage(HWND window,UINT message,WPARAM key,LPARAM i
     }
     static const UINT notesChanged=RegisterWindowMessageW(L"MahoyoYomibito.SentenceNotesChanged.v1");
     if(message==notesChanged){reloadAnnotatedIds();return 0;}
+    static const UINT wordAdded=RegisterWindowMessageW(L"MahoyoYomibito.WordAdded.v1");
+    if(wordAdded&&message==wordAdded){
+        if(key){
+            if(!refreshPersonal(true))log("Could not reload personal words after adding an entry");
+            notice(L"已加入生词本");++inputGeneration;
+        }else notice(L"加入生词本失败，请重试");
+        return 0;
+    }
     if(message==personalMessage()||message==WM_SETFOCUS){
-        if(!refreshPersonal())log("Could not reload personal words; the last valid index is retained");
+        if(!refreshPersonal(message==personalMessage()))log("Could not reload personal words; the last valid index is retained");
         if(message==personalMessage()){reloadCollectedIds();++inputGeneration;return 0;}
     }
     if(message==WM_MOVE||message==WM_SIZE||message==WM_SHOWWINDOW||message==WM_SETFOCUS)PostMessageW(window,buttonUpdateMessage(),0,0);
@@ -395,6 +537,8 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
     const int toastScale=std::clamp(screenH*100/1080,60,130);
     auto px=[scale](int value){return (value*scale+50)/100;};
     StudyFrame controls;controls.width=width;controls.height=screenH;controls.tick=now;
+    StudyTarget inflected;
+    mh::Box inflectedBox{};
     std::map<int,mh::Box> lastRow;
     std::set<int> separate;
     int pointed=-1,wordId=-1;
@@ -434,6 +578,26 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
                 if(picking)controls.buttons.push_back({r,{StudyAction::PickLine,id},L"点词取词"});
             }
             for(const auto& box:annotation.authorMarks)occupied.push_back(map(box));
+            if(!picking&&focusRow>=0)for(const auto& glyph:annotation.personalGlyphs){
+                if(glyph.id!=focusRow)continue;
+                auto box=map(glyph.box);
+                if(box.r<=box.l||!contains(box,mx,my))continue;
+                const int offset=std::min(glyph.end-1,glyph.start+int((mx-box.l)*(glyph.end-glyph.start)/(box.r-box.l)));
+                auto span=inflectionAt(focusRow,offset);
+                if(span.first<0)continue;
+                inflected={StudyAction::OpenWord,focusRow,span};
+                inflectedBox={};
+                for(const auto& part:annotation.personalGlyphs){
+                    if(part.id!=focusRow||part.line!=glyph.line||part.start>=span.second||part.end<=span.first)continue;
+                    auto bounds=part.box;
+                    const int width=bounds.r-bounds.l,length=std::max(1,part.end-part.start);
+                    bounds.r=part.box.l+width*(std::min(part.end,span.second)-part.start)/length;
+                    bounds.l=part.box.l+width*(std::max(part.start,span.first)-part.start)/length;
+                    const auto mapped=map(bounds);
+                    inflectedBox=inflectedBox.r>inflectedBox.l?unite(inflectedBox,mapped):mapped;
+                }
+                break;
+            }
             if(picking)for(auto g:annotation.personalGlyphs){
                 g.box=map(g.box);controls.glyphs.push_back(g);
                 if(contains(g.box,mx,my))pickMark=g.box;
@@ -490,6 +654,14 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
             }
         }
     }
+    Word inflectedWord;
+    if(!hovered&&inflected.id>=0&&inflectedBox.r>inflectedBox.l){
+        const auto& row=records.at(inflected.id);
+        const auto [start,end]=inflected.span;
+        inflectedWord.start=uint32_t(start);inflectedWord.end=uint32_t(end);
+        inflectedWord.term=row.clean.substr(start,end-start);inflectedWord.level=L"补注";
+        hovered=&inflectedWord;hoverBox=inflectedBox;wordId=inflected.id;
+    }
     trimInkTextures();
     const auto orb=orbBox(width,screenH);
     if(!lastRow.empty())occupied.push_back(orb);
@@ -525,7 +697,7 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
     if(picking){hovered=nullptr;wordId=-1;lastWordId=-1;wordCardBox={};wordButton={};}
     if(hovered)hoveredTarget={StudyAction::SaveWord,wordId,{int(hovered->start),int(hovered->end)}};
     const bool supplementalReady=supplementalDwell.update(hovered,wordId,mouse,active,page,generation,now);
-    if(hovered&&hovered->level==L"补注"&&!supplementalReady){hovered=nullptr;wordId=-1;}
+    if(hovered&&delayedWord(*hovered)&&!supplementalReady){hovered=nullptr;wordId=-1;}
     // Keep the card actionable when crossing the gap from the word to its controls.
     const mh::Box bridge{std::min(lastWordBox.l,wordCardBox.l),std::min(lastWordBox.t,wordCardBox.t),
                          std::max(lastWordBox.r,wordCardBox.r),std::max(lastWordBox.b,wordCardBox.b)};
@@ -537,7 +709,7 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
         hovered=&lastWord;hoverBox=lastWordBox;wordId=lastWordId;
     }else {lastWordId=-1;wordButton={};wordCardBox={};}
     // Common kanji now have quiet reading cards. They leave sentence dwell active.
-    bool wordTakesPriority=hovered&&hovered->level!=L"补注";
+    bool wordTakesPriority=hovered&&!delayedWord(*hovered);
     bool reveal=dwell.update(mouse,(!dual&&!wordTakesPriority&&!picking)?pointed:-1,page,generation,now);
     debugRevealed=reveal?pointed:-1;
     if(captionId!=debugRevealed){captionId=debugRevealed;captionSince=now;}
@@ -665,8 +837,7 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
         publishControls(std::move(controls));return;
     }
     IDirect3DStateBlock9*state{};if(FAILED(d->CreateStateBlock(D3DSBT_ALL,&state))||!state){lookup={};return;}state->Capture();insideOverlay=true;
-    d->SetVertexShader(nullptr);d->SetPixelShader(nullptr);d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);d->SetRenderState(D3DRS_ZENABLE,FALSE);d->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);d->SetRenderState(D3DRS_LIGHTING,FALSE);d->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);d->SetRenderState(D3DRS_STENCILENABLE,FALSE);d->SetRenderState(D3DRS_FOGENABLE,FALSE);d->SetRenderState(D3DRS_COLORWRITEENABLE,15);d->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,FALSE);d->SetRenderState(D3DRS_BLENDOP,D3DBLENDOP_ADD);d->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);d->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);d->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);d->SetRenderState(D3DRS_ALPHATESTENABLE,FALSE);
-    d->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_MODULATE);d->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE);d->SetTextureStageState(0,D3DTSS_COLORARG2,D3DTA_DIFFUSE);d->SetTextureStageState(0,D3DTSS_ALPHAOP,D3DTOP_MODULATE);d->SetTextureStageState(0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);d->SetTextureStageState(0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE);d->SetTextureStageState(0,D3DTSS_TEXCOORDINDEX,0);d->SetTextureStageState(0,D3DTSS_TEXTURETRANSFORMFLAGS,D3DTTFF_DISABLE);d->SetTextureStageState(1,D3DTSS_COLOROP,D3DTOP_DISABLE);d->SetTextureStageState(1,D3DTSS_ALPHAOP,D3DTOP_DISABLE);d->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);d->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR);
+    setReadingRenderState(d,false);
     for(const auto& ink:inks)if(dual||(reveal&&ink.source->recordId==pointed))drawInk(d,ink,dual?1.f:captionOpacity,focus);
     if(dual||reveal)for(const auto& f:focus.fades){
         std::map<int,mh::Box> rows;
@@ -690,7 +861,13 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
             reader_palette::argb::TextureModulation,item.image.texture);
     }
     bool placed=false;
-    if(hovered&&setTooltip(d,*hovered,scale,hovered==&translated?mh::CardContent::Translation:mh::CardContent::Word)){
+    WordSpan lemmaSpan{-1,-1};
+    if(hovered&&wordId>=0){
+        const auto candidate=inflectionAt(wordId,int(hovered->start));
+        if(candidate.first==int(hovered->start)&&candidate.second>=int(hovered->end))lemmaSpan=candidate;
+    }
+    const bool originalForm=lemmaSpan.first>=0;
+    if(hovered&&setTooltip(d,*hovered,scale,hovered==&translated?mh::CardContent::Translation:mh::CardContent::Word,originalForm)){
         const int tooltipGap=std::max(4,12*scale/100);
         const bool compact=readingBubble(*hovered);
         auto best=placeTooltip(hoverBox,tooltipW,tooltipH,width,screenH,tooltipGap,compact,occupied);
@@ -715,10 +892,15 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
                 auto addAction=[&](mh::Box item,StudyAction action,const std::wstring& label){
                     mh::Box box{best.l+item.l,best.t+item.t,best.l+item.r,best.t+item.b};
                     if(contains(box,mx,my))quad(d,float(box.l),float(box.t),float(box.r-box.l),float(box.b-box.t),withOpacity(reader_palette::argb::HoverTint,cardOpacity));
-                    controls.buttons.push_back({box,{action,wordId,{int(hovered->start),int(hovered->end)}},label});
+                    const auto span=action==StudyAction::OpenWord&&originalForm?lemmaSpan:cardSpan;
+                    controls.buttons.push_back({box,{action,wordId,span},label});
                     return box;
                 };
-                wordButton=addAction(editInCard,StudyAction::EditWord,wordActionLabel(*hovered));
+                wordButton=addAction(editInCard,savedWord(*hovered)?StudyAction::EditWord:StudyAction::AddWord,wordActionLabel(*hovered));
+                if(extraInCard.r>extraInCard.l){
+                    std::wstring label=extraWordLabel(*hovered,originalForm);
+                    addAction(extraInCard,originalForm||label==L"查词"?StudyAction::OpenWord:StudyAction::EditWord,label);
+                }
                 addAction(rangeInCard,StudyAction::SelectRange,L"调整词界");
                 addAction(saveInCard,StudyAction::CardSentence,L"收藏原句");
             }
@@ -760,7 +942,7 @@ HRESULT WINAPI onPresent(IDirect3DDevice9*d,const RECT*s,const RECT*t,HWND overr
     return hr;
 }
 void forgetDefaultVertexBuffers(){for(auto it=vertexBuffers.begin();it!=vertexBuffers.end();){D3DVERTEXBUFFER_DESC desc{};if(FAILED(it->first->GetDesc(&desc))||desc.Pool==D3DPOOL_DEFAULT){it->first->Release();it=vertexBuffers.erase(it);}else{it->second.locked=nullptr;++it;}}}
-void clearDeviceCache(){releaseTooltip();clearReadingTextures();clearShaderCache();forgetDefaultVertexBuffers();compositeLayers.clear();for(auto&[_,l]:layers){forgetDefaultTextures(l);l.mapping.valid=false;l.drawn=0;l.drawnAlpha=0;l.occludedFrame=0;l.surfaces.clear();l.composites.clear();l.surfaceAlpha.clear();l.compositeAlpha.clear();l.locked=nullptr;l.incoming=nullptr;}}
+void clearDeviceCache(){releaseTooltip();clearReadingTextures();clearCgTextures();clearShaderCache();forgetDefaultVertexBuffers();compositeLayers.clear();for(auto&[_,l]:layers){forgetDefaultTextures(l);l.mapping.valid=false;l.drawn=0;l.drawnAlpha=0;l.occludedFrame=0;l.surfaces.clear();l.composites.clear();l.surfaceAlpha.clear();l.compositeAlpha.clear();l.locked=nullptr;l.incoming=nullptr;}}
 HRESULT WINAPI onReset(IDirect3DDevice9*d,D3DPRESENT_PARAMETERS*p){{std::lock_guard<std::recursive_mutex>guard(stateMutex);clearDeviceCache();writeRuntimeAudit(true);}return originalReset(d,p);}
 void installDevice(IDirect3DDevice9*d){
     if(deviceHooked)return;auto v=*(void***)d;
@@ -773,6 +955,7 @@ void installDevice(IDirect3DDevice9*d){
     bool complete=created==sizeof(hooks)/sizeof(hooks[0]);if(complete)for(auto&h:hooks)if(MH_EnableHook(v[h.slot])!=MH_OK){complete=false;break;}
     if(!complete){for(size_t i=0;i<created;i++){MH_DisableHook(v[hooks[i].slot]);MH_RemoveHook(v[hooks[i].slot]);*hooks[i].original=nullptr;}log("D3D9 observation installation failed; using native captions without hover");return;}
     deviceHooked=true;log("D3D9 observation installed; hover uses actual final text-layer quads");
+    if(!installCgTextureTracking(d))log("CG captions will identify readable textures and staged uploads");
 }
 HRESULT WINAPI onCreateDevice(IDirect3D9*d,UINT a,D3DDEVTYPE type,HWND hwnd,DWORD flags,D3DPRESENT_PARAMETERS*p,IDirect3DDevice9**out){HRESULT r=originalCreateDevice(d,a,type,hwnd,flags,p,out);if(SUCCEEDED(r)&&out&&*out){gameWindow=hwnd;observeStudyKeys(hwnd);installDevice(*out);}return r;}
 void installCreateDevice(IDirect3D9*d){if(originalCreateDevice)return;auto v=*(void***)d;if(MH_CreateHook(v[16],(void*)onCreateDevice,(void**)&originalCreateDevice)==MH_OK)MH_EnableHook(v[16]);}

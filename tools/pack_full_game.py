@@ -9,8 +9,9 @@ files = ['Install.ps1', 'Uninstall.ps1', '安装.cmd', '卸载.cmd', 'd3d9.dll',
          'mahoyo-learning/local/provenance.json','mahoyo-learning/settings.ini',
          'mahoyo-learning/local/StudyBook.exe','mahoyo-learning/local/word-index.dat',
          'mahoyo-learning/local/NotoSerifSC-Medium.ttf','mahoyo-learning/local/NotoSerifSC-OFL.txt',
-         'mahoyo-learning/local/shogakukan.zip','README.md','LICENSE','license-research.md','licenses/MinHook-LICENSE.txt',
-         'licenses/NotoSerifSC-OFL.txt']
+         'mahoyo-learning/local/shogakukan.zip','mahoyo-learning/local/mahoyo-ja-zh-optional.zip',
+         'README.md','LICENSE','license-research.md','licenses/MinHook-LICENSE.txt',
+         'licenses/NotoSerifSC-OFL.txt','licenses/JLPT-supplement.md']
 
 
 def write_zip(target, members):
@@ -34,9 +35,8 @@ if __name__ == '__main__':
     dist = root/'dist'
     if parser.parse_args().release:
         members = [('魔夜读本安装器.exe', dist/'魔夜读本安装器.exe'),
-                   ('玩家指南.md', root/'docs/player-guide.md'),
-                   ('可选词典/mahoyo-ja-zh-optional.zip', dist/'mahoyo-ja-zh-optional.zip')]
-        for name in ['LICENSE', 'license-research.md', 'licenses/MinHook-LICENSE.txt', 'licenses/NotoSerifSC-OFL.txt']:
+                   ('玩家指南.md', root/'docs/player-guide.md')]
+        for name in ['LICENSE', 'license-research.md', 'licenses/MinHook-LICENSE.txt', 'licenses/NotoSerifSC-OFL.txt','licenses/JLPT-supplement.md']:
             members.append((name, root/'package'/name))
         write_zip(dist/'魔夜读本-Windows全游戏版.zip', members)
     else:

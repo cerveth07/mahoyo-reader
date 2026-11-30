@@ -157,7 +157,8 @@ LRESULT CALLBACK readingButtonProc(HWND h,UINT msg,WPARAM key,LPARAM param){
         if(key==VK_F8||key==VK_F9||key==VK_F10){
             if(!(param&(1L<<30))){
                 auto target=key==VK_F9?entry->button.target:StudyTarget{key==VK_F8?StudyAction::Mode:StudyAction::Shelf};
-                if(key==VK_F9&&target.action==StudyAction::EditWord)target.action=StudyAction::SaveWord;
+                if(key==VK_F9&&(target.action==StudyAction::EditWord||target.action==StudyAction::AddWord||target.action==StudyAction::OpenWord))
+                    target.action=StudyAction::SaveWord;
                 if(target.action==StudyAction::Shelf)leaveReadingButton(h);
                 runStudyAction(gameWindow,target);
             }

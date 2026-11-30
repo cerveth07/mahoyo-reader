@@ -55,9 +55,10 @@ bool ready=false, initialized=false, loggedLanguage=false, painting=false;
 const char*disabledReason="not_initialized";
 uint64_t frameNo=1;
 std::atomic<bool> inlineTranslation{true};
+std::atomic<bool> japaneseArtwork{false};
 bool recordLookups=false,parallelHighlight=true;
 bool deviceHooked=false;
-int includeN2=0, reserveSpace=1, auditOriginalLayout=0, debugDrawCapture=0, auditLayouts=0;
+int jlptFullThrough=1, reserveSpace=1, auditOriginalLayout=0, debugDrawCapture=0, auditLayouts=0;
 FILE* logFile{},*auditFile{};
 void writeRuntimeAudit(bool force=false){
     if(!auditLayouts||modRoot.empty())return;
@@ -157,6 +158,13 @@ std::wstring reserved(const std::wstring& text){
     }return o;
 }
 std::wstring normalized(std::wstring s){for(auto&c:s)if(c>=0xff01&&c<=0xff5e)c-=0xfee0;return s;}
+bool jlptReadingOnly(const std::wstring& labels,int fullThrough){
+    for(int level=1;level<=4;++level){
+        const wchar_t tag[]{L'N',wchar_t(L'0'+level),L'\0'};
+        if(labels.find(tag)!=std::wstring::npos)return level>fullThrough;
+    }
+    return false;
+}
 struct Word{uint32_t start{},end{};std::wstring term,reading,pos,definition,level,pitch;};
 bool containsHan(const std::wstring& text){
     for(size_t i=0;i<text.size();++i){
@@ -371,7 +379,7 @@ void makeSnapshot(void* self,Snapshot& s,bool prepareCaptions=true,bool mapOrigi
         }
         for(const auto& sourceWord:record->words){
             auto word=displayedForm(*record,sourceWord);
-            const bool readingOnly=!includeN2&&word.level.find(L"N2")!=word.level.npos&&word.level.find(L"N1")==word.level.npos;
+            const bool readingOnly=jlptReadingOnly(word.level,jlptFullThrough);
             if(readingOnly&&(!containsHan(word.term)||word.reading.empty()))continue;
             size_t a=start+word.start,b=start+word.end;
             std::map<int,mh::Box> spans;
@@ -561,11 +569,13 @@ int __fastcall onLayout(void* self,const wchar_t* text,uint32_t mode){
     auto clean=plain(input);Snapshot next;next.input=clean;next.annotation.owner=self;size_t cursor=0;
     for(int id:ids){auto& r=records.at(id);auto pos=clean.find(r.clean,cursor);if(pos==clean.npos)pos=normalized(clean).find(normalized(r.clean),cursor);if(pos==clean.npos)continue;next.parts.push_back({&r,pos});cursor=pos+r.clean.size();}
     if(next.parts.size()!=ids.size()){
+        japaneseArtwork=false;
         layoutSkipped++;discardSnapshot(self,true);
         if(!loggedLanguage){log("Native text did not match local Japanese records; study layout skipped");loggedLanguage=true;}
         for(int id:ids)next.audit.push_back({id,records.at(id).clean.size(),0,{}});auditLayout(next,"record-match-failed");
         return nativeLayout(self,text,mode);
     }
+    japaneseArtwork=true;
     // Spacers and identical title cards keep the original composition and timing.
     if(std::all_of(next.parts.begin(),next.parts.end(),[](const auto& part){
         const auto& record=*part.first;
@@ -729,7 +739,11 @@ void reloadAnnotatedIds();
 void initialize(){
     if(initialized)return;initialized=true;gameBase=(uintptr_t)GetModuleHandleW(nullptr);
     wchar_t path[32768];GetModuleFileNameW(moduleHandle,path,32768);std::wstring p=path;modRoot=p.substr(0,p.find_last_of(L"\\/"))+L"\\mahoyo-learning";
-    auto ini=modRoot+L"\\settings.ini";includeN2=GetPrivateProfileIntW(L"study",L"include_n2",0,ini.c_str());reserveSpace=GetPrivateProfileIntW(L"study",L"reserve_ruby_space",1,ini.c_str());auditOriginalLayout=GetPrivateProfileIntW(L"study",L"audit_original_layout",0,ini.c_str());
+    auto ini=modRoot+L"\\settings.ini";
+    const int legacyJlpt=GetPrivateProfileIntW(L"study",L"include_n2",0,ini.c_str())?2:1;
+    jlptFullThrough=int(GetPrivateProfileIntW(L"study",L"jlpt_full_through",legacyJlpt,ini.c_str()));
+    if(jlptFullThrough<1||jlptFullThrough>4)jlptFullThrough=legacyJlpt;
+    reserveSpace=GetPrivateProfileIntW(L"study",L"reserve_ruby_space",1,ini.c_str());auditOriginalLayout=GetPrivateProfileIntW(L"study",L"audit_original_layout",0,ini.c_str());
     debugDrawCapture=GetPrivateProfileIntW(L"study",L"debug_draws",0,ini.c_str());auditLayouts=GetPrivateProfileIntW(L"study",L"audit_layout",auditOriginalLayout?1:0,ini.c_str());
     if(GetPrivateProfileIntW(L"study",L"log_enabled",0,ini.c_str()))logFile=_wfopen((modRoot+L"\\learning.log").c_str(),L"ab");log("Loading full-game study edition");
     if(mh::loadReaderFont(modRoot+L"\\local\\NotoSerifSC-Medium.ttf"))log("Loaded private Noto Serif SC Medium for story translations");

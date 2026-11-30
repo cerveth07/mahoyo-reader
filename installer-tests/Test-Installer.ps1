@@ -30,7 +30,7 @@ $script:originalGameGuard=(Get-Item Function:\Assert-StudyGameClosed).ScriptBloc
 
 function New-IntegrityManifest([string]$PackageRoot) {
     $entries=@()
-    foreach ($relative in @('d3d9.dll','mahoyo-learning/local/story.dat','mahoyo-learning/local/provenance.json','mahoyo-learning/local/StudyBook.exe','mahoyo-learning/local/word-index.dat','mahoyo-learning/local/NotoSerifSC-Medium.ttf','mahoyo-learning/local/NotoSerifSC-OFL.txt','mahoyo-learning/local/shogakukan.zip')) {
+    foreach ($relative in @('d3d9.dll','mahoyo-learning/local/story.dat','mahoyo-learning/local/provenance.json','mahoyo-learning/local/StudyBook.exe','mahoyo-learning/local/word-index.dat','mahoyo-learning/local/NotoSerifSC-Medium.ttf','mahoyo-learning/local/NotoSerifSC-OFL.txt','mahoyo-learning/local/shogakukan.zip','mahoyo-learning/local/mahoyo-ja-zh-optional.zip')) {
         $file=Join-Path $PackageRoot $relative.Replace('/','\')
         $entries += [ordered]@{path=$relative;sha256=(Sha $file);bytes=(Get-Item -LiteralPath $file).Length}
     }
@@ -44,7 +44,7 @@ function New-Fixture([string]$Name,[switch]$Owned,[switch]$Unknown) {
     Copy-Item -LiteralPath $script:sourceExe -Destination (Join-Path $game 'WoH.exe')
     [IO.File]::WriteAllText((Join-Path $game 'UserData\save-slot.dat'),'do-not-touch-save')
     [IO.File]::WriteAllText((Join-Path $game 'Archive\data00100.hfa'),'do-not-touch-archive')
-    foreach ($relative in @('d3d9.dll','mahoyo-learning\local\story.dat','mahoyo-learning\local\provenance.json','mahoyo-learning\settings.ini','mahoyo-learning\local\StudyBook.exe','mahoyo-learning\local\word-index.dat','mahoyo-learning\local\NotoSerifSC-Medium.ttf','mahoyo-learning\local\NotoSerifSC-OFL.txt','mahoyo-learning\local\shogakukan.zip')) {
+    foreach ($relative in @('d3d9.dll','mahoyo-learning\local\story.dat','mahoyo-learning\local\provenance.json','mahoyo-learning\settings.ini','mahoyo-learning\local\StudyBook.exe','mahoyo-learning\local\word-index.dat','mahoyo-learning\local\NotoSerifSC-Medium.ttf','mahoyo-learning\local\NotoSerifSC-OFL.txt','mahoyo-learning\local\shogakukan.zip','mahoyo-learning\local\mahoyo-ja-zh-optional.zip')) {
         Copy-Item -LiteralPath (Join-Path $script:sourcePackage $relative) -Destination (Join-Path $package $relative)
     }
     New-IntegrityManifest $package
@@ -113,7 +113,7 @@ Run-Test 'fresh install and uninstall preserve game archives and saves' {
     Assert-Test ($owner.state -eq 'installed' -and $owner.format -eq 'mahoyo-learning-installed-v2') 'Missing committed ownership.'
     Assert-Test (-not (Test-Path -LiteralPath (Join-Path $f.game 'mahoyo-learning\dictionary-sources.xml'))) 'Base install wrote the player dictionary configuration.'
     Assert-Test ((Sha (Join-Path $f.game 'd3d9.dll')) -eq (Sha (Join-Path $f.package 'd3d9.dll'))) 'DLL copy mismatch.'
-    foreach ($fontItem in @('NotoSerifSC-Medium.ttf','NotoSerifSC-OFL.txt','shogakukan.zip')) {
+    foreach ($fontItem in @('NotoSerifSC-Medium.ttf','NotoSerifSC-OFL.txt','shogakukan.zip','mahoyo-ja-zh-optional.zip')) {
         $relative='mahoyo-learning/local/'+$fontItem
         Assert-Test ((Sha (Join-Path $f.game $relative)) -eq (Sha (Join-Path $f.package $relative))) ('Installed data mismatch: '+$fontItem)
     }
@@ -165,7 +165,7 @@ Run-Test 'changed DLL with legacy ownership is rejected unchanged' {
     Expect-Failure { Install-StudyMod $f.game $f.package } 'changed by another program' | Out-Null
     Assert-SnapshotEqual $before $f.game
 }
-foreach ($relative in @('d3d9.dll','mahoyo-learning\local\story.dat','mahoyo-learning\local\provenance.json','mahoyo-learning\local\StudyBook.exe','mahoyo-learning\local\word-index.dat','mahoyo-learning\local\NotoSerifSC-Medium.ttf','mahoyo-learning\local\NotoSerifSC-OFL.txt','mahoyo-learning\local\shogakukan.zip')) {
+foreach ($relative in @('d3d9.dll','mahoyo-learning\local\story.dat','mahoyo-learning\local\provenance.json','mahoyo-learning\local\StudyBook.exe','mahoyo-learning\local\word-index.dat','mahoyo-learning\local\NotoSerifSC-Medium.ttf','mahoyo-learning\local\NotoSerifSC-OFL.txt','mahoyo-learning\local\shogakukan.zip','mahoyo-learning\local\mahoyo-ja-zh-optional.zip')) {
     Run-Test ('bad package hash rejected: '+$relative) {
         $f=New-Fixture ('bad-hash-'+[Guid]::NewGuid().ToString('N'));$before=Snapshot $f.game
         [IO.File]::AppendAllText((Join-Path $f.package $relative),'corruption')

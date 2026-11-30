@@ -61,9 +61,17 @@ namespace Mahoyo.Book {
                 using(var mailbox=new BookMailbox(temp,values=>forwarded=values)){
                     string[] request={"edit","0","138","1","3"};
                     Check(BookMailbox.Forward(temp,request)&&request.SequenceEqual(forwarded),"signed message-only window transfers editor selection");
+                    string[] add={"add","0","138","1","3"};
+                    Check(BookMailbox.Forward(temp,add)&&add.SequenceEqual(forwarded),"message-only window accepts a background notebook write");
                     Check(!BookMailbox.Forward(temp,new[]{"--import","0"}),"interactive mailbox accepts only reader actions");
                 }
                 var c=new Corpus(args[0]);Check(c.Rows.Length==24134,"full script");var book=new Notebook(temp,c);
+                var n3=c.Rows[223].Cards.Single(x=>x.A==5&&x.B==7&&x.Level=="N3");
+                var n4=c.Rows[53].Cards.Single(x=>x.A==16&&x.B==18&&x.Level=="N4");
+                Check(n3.Term=="少女"&&n3.Kana=="しょうじょ"&&c.Select(223,n3.A,n3.B).Hint==n3.Meaning,
+                    "a supplemented N3 headword supplies its reading and definition");
+                Check(n4.Term=="思っ"&&c.Select(53,n4.A,n4.B).Base=="思う"&&n4.Meaning.Contains("辞書形：思う"),
+                    "a supplemented N4 inflection keeps its dictionary form");
                 var sentinel=c.Select(19734,16,18);
                 Check(sentinel.Kana=="センチネル" && sentinel.Pos=="名词" && sentinel.Hint=="卫兵、哨兵。" &&
                     sentinel.Signature=="C衛兵\u001fセンチネル\u001f原作注音","authored sentinel retains the old notebook identity");
@@ -81,6 +89,24 @@ namespace Mahoyo.Book {
                 Check(c.ScopeOptions(1877,futo.B-1,c.Units(1877))[0].Form=="ふと","explicit click in an unmarked kana word selects its boundaries");
                 Check(Word(c,4224,"取り戻した").Base=="取り戻す","compound verb and past tense");
                 var phrase=Word(c,1877,"目を向けれ");Check(phrase.CanRepeat,"phrase token boundaries");
+                string quickRoot=Path.Combine(temp,"quick-add");Directory.CreateDirectory(quickRoot);
+                var quick=new Notebook(quickRoot,c);
+                quick.Add(futo,"");quick.Add(futo,"");quick.Add(mi,"抬头看");
+                quick.Edit(quick.Find(mi).Id,"仰头看","ミアゲル");quick.Add(again,"候选");
+                var quickCopy=new Notebook(quickRoot,c);
+                var corrected=quickCopy.Find(again);
+                Check(quickCopy.Find(futo).Meaning==""&&quickCopy.Read().Count==2&&corrected.Examples.Count==2&&
+                    corrected.DisplayKana=="ミアゲル"&&corrected.Meaning=="仰头看","one-click save accepts missing glosses, and preserves edits across inflections");
+                quick.Add(futo,"不经意间");quick.Add(futo,"后来选中的义项");
+                Check(quickCopy.Find(futo).Meaning=="不经意间","selected gloss fills an empty saved entry without overwriting it again");
+                quickCopy.Edit(quickCopy.Find(futo).Id,"");
+                Check(quick.Find(futo).Meaning==""&&Corpus.Kana("いすゞ")&&Corpus.Kana("スヾキ"),
+                    "clear a saved definition and validate kana iteration marks");
+                var quickNotes=quickCopy.Read();
+                var quickHits=quickCopy.Hits(quickNotes);
+                Check(quickHits.Any(h=>h.Row==3293&&h.A==again.A&&h.Reading=="ミアゲル")&&
+                    quickHits.Any(h=>h.Row==1894&&quickNotes[h.Note].Id==corrected.Id&&h.Reading=="みあげて"),
+                    "corrected lemma reading applies to full form and preserves the reading of its inflection");
                 book.Save(mi,"抬头看，仰望",false);book.Save(again,"本句里看天花板",true);
                 book.Save(futo,"不经意间",false);book.Save(phrase,"把目光转向",false);
                 var reopened=new Notebook(temp,c);var list=reopened.Read();var hits=book.Hits(list);
@@ -161,6 +187,9 @@ namespace Mahoyo.Book {
                     var chopsticks=new Selection{Base="箸",Form="箸",Kana="はし"};
                     Check(bundled.Lookup(bridge,out message).Any(g=>g.Text.Contains("桥"))&&bundled.Lookup(chopsticks,out message).Any(g=>g.Text.Contains("筷")),"orthography distinguishes homophones");
                     Check(!File.Exists(Path.Combine(bundledRoot,"dictionary-sources.xml")),"built-in lookup needs no local dictionary configuration");
+                    File.Copy(args[1],Path.Combine(bundledRoot,"local","mahoyo-ja-zh-optional.zip"));
+                    Check(bundled.All().Count(x=>x.BuiltIn)==2&&bundled.Lookup(mi,out message).Any(g=>g.Source.Contains("Tomoshi")),
+                        "Tomoshi results appear without importing or configuring the supplemental dictionary");
                 }
                 Console.WriteLine("Bundled Shogakukan lookup passed without an external reader or user dictionary configuration.");
                 var d=new Dictionaries(temp);Check(d.Import(args[1])>1000,"optional dictionary");
@@ -194,6 +223,9 @@ namespace Mahoyo.Book {
                     Check(f.Font.Name==ReaderStyle.BodyFont.Name&&title.Font.Name==ReaderStyle.Headword.Name,"separate Chinese interface and Japanese headword faces");
                     Check(title.Height>=System.Windows.Forms.TextRenderer.MeasureText(title.Text,title.Font).Height+8,"headword has room to render the Japanese typeface");
                     Check(panel.Controls.OfType<PassageView>().Single().AccessibleDescription==c.Rows[mi.Row].Ja,"editor preserves the original sentence");
+                    Check(panel.Controls.Cast<System.Windows.Forms.Control>().SelectMany(x=>x.Controls.Cast<System.Windows.Forms.Control>())
+                        .OfType<System.Windows.Forms.TextBox>().Any(x=>x.AccessibleName=="假名读音"&&!x.ReadOnly&&x.Text==mi.Kana),
+                        "editor exposes an editable reading for a kanji headword");
                     var foot=f.Controls.OfType<System.Windows.Forms.Panel>().Single(x=>x.Controls.OfType<System.Windows.Forms.FlowLayoutPanel>().Any());
                     var editorCommands=foot.Controls.OfType<System.Windows.Forms.FlowLayoutPanel>().Single().Controls.OfType<System.Windows.Forms.Button>().Select(x=>x.Text);
                     Check(editorCommands.Contains("保存释义")&&!editorCommands.Any(x=>x.Contains("词典")),"definition editor offers saving without a dictionary management button");
@@ -228,7 +260,7 @@ namespace Mahoyo.Book {
                     Check(f.Text.EndsWith("功能说明")&&f.ClientSize.Height>=1.35*f.ClientSize.Width,"guide opens in portrait");
                     Check(f.Region!=null&&!f.Region.IsVisible(0,0)&&f.Region.IsVisible(f.ClientSize.Width/2,2),"rounded guide corners");
                     var rows=f.Controls.OfType<System.Windows.Forms.FlowLayoutPanel>().Single().Controls.OfType<GuideRow>().ToList();
-                    Check(rows.Select(x=>x.AccessibleName).SequenceEqual(new[]{"阅读模式 · F8","只看对应译文","读音与音调","最近查过","补释义与点词","管理离线词典","收藏与批注"}),"guide covers reading, lookup, dictionary management and personal notes");
+                    Check(rows.Select(x=>x.AccessibleName).SequenceEqual(new[]{"阅读模式 · F8","只看对应译文","读音与音调","最近查过","查词与收词","管理离线词典","收藏与批注"}),"guide covers reading, lookup, dictionary management and personal notes");
                     foreach(int width in new[]{365,630})foreach(var row in rows){
                         row.Width=(int)(width*ReaderStyle.Scale(row));row.PerformLayout();
                         var labels=row.Controls.OfType<System.Windows.Forms.Label>().ToArray();

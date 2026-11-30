@@ -201,9 +201,13 @@ bool favoritesRegression(){
     return ok;
 }
 
+#include "cg_frame_test.inc"
+
 int main(int argc,char**argv){
     if(argc==2 && std::string(argv[1])=="--check-game-build")return matchesSupportedBuild(L"WoH.exe")?0:1;
     if(argc==2 && std::string(argv[1])=="--reading-frame")return readingFrameRegression()?0:14;
+    if(argc==2 && std::string(argv[1])=="--cg-data")return cgCaptionDataRegression()?0:15;
+    if(argc==3 && std::string(argv[1])=="--cg-frames")return cgFrameRegression(argv[2])?0:16;
     if(argc==2 && std::string(argv[1])=="--full-data"){
         modRoot=L"package\\mahoyo-learning";
         if(!loadData() || records.size()!=24134 || records.rbegin()->first!=24133) return 10;

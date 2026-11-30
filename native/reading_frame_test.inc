@@ -136,18 +136,33 @@ bool readingFrameRegression(){
         for(int scale:{100,150}){
             auto body=compact?mh::makeReadingBubble(L"意志",L"いし",scale):
                 mh::makeTooltip(L"合意",L"ごうい",L"名・自動3",L"同意；双方意见一致",L"N1",L"⓪",420*scale/100,scale);
-            mh::Box edit{},range{},save{};
-            auto card=mh::withWordActions(body,compact?L"补释义":L"加入生词本",scale,edit,range,save,compact);
+            mh::Box edit{},extra{},range{},save{};
+            auto card=mh::withWordActions(body,L"加入生词本",compact?L"查词":L"补释义",scale,edit,extra,range,save,compact);
+            ok&=edit.r==extra.l&&extra.r==range.l&&range.r==save.l&&save.r<=card.w;
             auto safe=placeTooltip({250,123,346,174},card.w,card.h,1806,945,10,compact,shot);
             ok&=clear(safe,shot)&&safe.l>=0&&safe.t>=0&&safe.r<=1806&&safe.b<=945;
         }
     }
     ok&=placeTooltip(anchor,320,160,340,180,8,true,{{0,0,340,180}}).r==0;
+    ok&=jlptReadingOnly(L"N2",1)&&jlptReadingOnly(L"N3",1)&&jlptReadingOnly(L"N4",1);
+    ok&=!jlptReadingOnly(L"N1/N2",1)&&!jlptReadingOnly(L"原作",1)&&!jlptReadingOnly(L"N2",2);
+    ok&=jlptReadingOnly(L"N4",3)&&!jlptReadingOnly(L"N3",3)&&!jlptReadingOnly(L"N4",4);
     const auto& concerned=records.at(4948);
     auto head=std::find_if(concerned.words.begin(),concerned.words.end(),[](const Word& w){return w.term==L"気遣っ";});
     if(head==concerned.words.end())return false;
     auto te=displayedForm(concerned,*head);
     ok&=te.term==L"気遣って"&&te.reading==L"きづかって"&&te.end==10&&wordActionLabel(te)==L"加入生词本";
+    ok&=inflectionAt(concerned.id,9)==WordSpan{int(te.start),int(te.end)}&&inflectionAt(concerned.id,10).first==-1;
+    for(int id:{223,53}){
+        const auto& words=records.at(id).words;
+        auto card=std::find_if(words.begin(),words.end(),[&](const Word& w){return w.level==(id==223?L"N3":L"N4");});
+        if(card==words.end()||readingBubble(*card))return false;
+        SupplementalDwell study;
+        ok&=!study.update(&*card,id,{100,50},true,1,0,1);
+        ok&=!study.update(&*card,id,{101,50},true,1,0,2);
+        ok&=!study.update(&*card,id,{101,50},true,1,0,401);
+        ok&=study.update(&*card,id,{101,50},true,1,0,402);
+    }
     const auto& authored=records.at(19734).words;
     const Word* sentinel=nullptr;
     for(const auto& w:authored)if(w.start<=16 && w.end>16 && preferredWord(w,sentinel))sentinel=&w;
@@ -246,7 +261,7 @@ bool readingFrameRegression(){
     int firstCaption=frame(263,51,start+1100);
     ok&=debugRevealed==id&&(readerAnimations().load()?firstCaption==0:firstCaption>10);
     ok&=frame(150,51,start+1200)==0&&debugHoverStart==1&&inputFrame.underPointer.action==StudyAction::SaveWord;
-    ok&=std::any_of(inputFrame.buttons.begin(),inputFrame.buttons.end(),[](const auto& b){return b.target.action==StudyAction::EditWord;});
+    ok&=std::any_of(inputFrame.buttons.begin(),inputFrame.buttons.end(),[](const auto& b){return b.target.action==StudyAction::AddWord;});
     ok&=!inputFrame.buttons.empty()&&inputFrame.buttons.front().target.action==StudyAction::Orb;
     layer.pageAnnotations[0].sentenceRows[0].second=4931;
     frame(263,51,start+1300);frame(263,51,start+3000);
@@ -260,12 +275,14 @@ bool readingFrameRegression(){
     ok&=debugHoverStart==-1&&debugRevealed==-1;
     frame(151,51,start+3600);
     ok&=debugHoverStart==1&&debugRevealed==-1&&tooltipKey.find(L"あおざき")!=tooltipKey.npos;
-    auto action=std::find_if(inputFrame.buttons.begin(),inputFrame.buttons.end(),[](const auto& b){return b.target.action==StudyAction::EditWord;});
+    auto action=std::find_if(inputFrame.buttons.begin(),inputFrame.buttons.end(),[](const auto& b){return b.target.action==StudyAction::AddWord;});
+    auto lookup=std::find_if(inputFrame.buttons.begin(),inputFrame.buttons.end(),[](const auto& b){return b.target.action==StudyAction::OpenWord;});
     auto adjust=std::find_if(inputFrame.buttons.begin(),inputFrame.buttons.end(),[](const auto& b){return b.target.action==StudyAction::SelectRange;});
     auto keep=std::find_if(inputFrame.buttons.begin(),inputFrame.buttons.end(),[](const auto& b){return b.target.action==StudyAction::CardSentence;});
-    if(action==inputFrame.buttons.end()||adjust==inputFrame.buttons.end()||keep==inputFrame.buttons.end())return false;
+    if(action==inputFrame.buttons.end()||lookup==inputFrame.buttons.end()||adjust==inputFrame.buttons.end()||keep==inputFrame.buttons.end())return false;
     mh::Box card{action->box.l-editInCard.l,action->box.t-editInCard.t,0,0};card.r=card.l+tooltipW;card.b=card.t+tooltipH;
-    ok&=action->box.b<card.b&&keep->box.r<card.r&&!intersects(action->box,adjust->box)&&!intersects(adjust->box,keep->box)&&!intersects(card,row);
+    ok&=action->box.b<card.b&&keep->box.r<card.r&&!intersects(action->box,lookup->box)&&!intersects(lookup->box,adjust->box)&&
+        !intersects(adjust->box,keep->box)&&!intersects(card,row);
     auto bookmark=std::find_if(inputFrame.buttons.begin(),inputFrame.buttons.end(),[](const auto& b){return b.target.action==StudyAction::SaveSentence;});
     const auto testStage=orbArea(720,360);
     const int afterFeather=row.r+MulDiv(115,MulDiv(40,testStage.b-testStage.t,1071),100)+7;
@@ -425,7 +442,25 @@ bool readingFrameRegression(){
     ok&=collectedIds.count(id)!=0;
     const int kanaId=1877;
     const int offset=int(records.at(kanaId).clean.find(L"ふと"));
-    auto& current=layer.pageAnnotations[0];current.sentenceRows={{row,kanaId}};current.words.clear();current.readingInk.reset();
+    auto& current=layer.pageAnnotations[0];current.words.clear();current.readingInk.reset();
+    current.sentenceRows={{row,concerned.id}};current.visibleRight={140};
+    current.personalGlyphs={{{140,23,180,79},concerned.id,0,9,10}};
+    auto lemmaTarget=[&](){
+        return std::any_of(inputFrame.buttons.begin(),inputFrame.buttons.end(),[&](const auto& b){
+            return b.target.action==StudyAction::OpenWord&&b.target.id==concerned.id&&
+                   b.target.span==WordSpan{int(te.start),int(te.end)}&&b.text==L"原型词卡"&&!intersects(b.box,row);
+        });
+    };
+    frame(150,51,start+5680);ok&=!lemmaTarget();
+    current.visibleRight={row.r};
+    frame(151,51,start+5690);
+    ok&=!lemmaTarget()&&std::none_of(inputFrame.buttons.begin(),inputFrame.buttons.end(),[&](const auto& b){
+        return b.target.action==StudyAction::OpenWord&&intersects(b.box,row);
+    });
+    frame(151,51,start+6089);ok&=!lemmaTarget();
+    frame(151,51,start+6090);ok&=lemmaTarget();
+    start+=450;
+    current.sentenceRows={{row,kanaId}};current.personalVersion=0;
     current.personalGlyphs={{{118,23,149,79},kanaId,0,offset,offset+1},{{149,23,180,79},kanaId,0,offset+1,offset+2}};
     frame(150,51,start+5700);
     ok&=offset>=0&&debugHoverStart==offset&&tooltipKey.find(L"不经意间")!=tooltipKey.npos&&personalHits.count(3293)>0;

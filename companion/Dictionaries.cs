@@ -15,7 +15,8 @@ using System.Web.Script.Serialization;
 namespace Mahoyo.Book {
     class Source {
         public string Name,Path,Reader,Kind;
-        public override string ToString(){return Name+"   ·   "+(Kind=="bundled"?"读本自带":Kind=="eb"?"EBWin4":"日中词表");}
+        public bool BuiltIn{get{return Kind=="bundled"||Kind=="bundled-tsv";}}
+        public override string ToString(){return Name+"   ·   "+(BuiltIn?"读本自带":Kind=="eb"?"EBWin4":"日中词表");}
     }
     class Candidate {
         public string Source,Text;
@@ -50,9 +51,12 @@ namespace Mahoyo.Book {
         readonly string root,config;
         public Dictionaries(string root){this.root=root;config=Path.Combine(root,"dictionary-sources.xml");}
         public List<Source> All(){
-            var list=Configured();
+            var list=new List<Source>();
             string path=Path.Combine(root,"local","shogakukan.zip");
-            if(File.Exists(path))list.Insert(0,new Source{Kind="bundled",Name="小学馆《中日・日中統合辞書》",Path=path,Reader=""});
+            if(File.Exists(path))list.Add(new Source{Kind="bundled",Name="小学馆《中日・日中統合辞書》",Path=path,Reader=""});
+            path=Path.Combine(root,"local","mahoyo-ja-zh-optional.zip");
+            if(File.Exists(path))list.Add(new Source{Kind="bundled-tsv",Name="Tomoshi 日中词典",Path=path,Reader=""});
+            list.AddRange(Configured());
             return list;
         }
         List<Source> Configured(){
@@ -149,10 +153,10 @@ namespace Mahoyo.Book {
             readonly bool bundled;
             public TsvIndex(Source source){
                 bundled=source.Kind=="bundled";
-                if(bundled){
+                if(source.BuiltIn){
                     using(var zip=ZipFile.OpenRead(source.Path))
-                    using(var input=new StreamReader(zip.GetEntry("lookup.tsv").Open(),Wire.Utf8))
-                        headings=Read(input,true).ToLookup(e=>Hira(e.Term),StringComparer.Ordinal);
+                    using(var input=new StreamReader(zip.GetEntry(bundled?"lookup.tsv":"dictionary.tsv").Open(),Wire.Utf8))
+                        headings=Read(input,bundled).ToLookup(e=>Hira(e.Term),StringComparer.Ordinal);
                 }else{
                     using(var input=new StreamReader(source.Path,Wire.Utf8))
                         headings=Read(input,false).ToLookup(e=>Hira(e.Term),StringComparer.Ordinal);
@@ -162,7 +166,7 @@ namespace Mahoyo.Book {
                 int order=0;string line;
                 while((line=input.ReadLine())!=null){
                     string[] cells=line.Split('\t');
-                    if(cells.Length!=3)continue;
+                    if(cells.Length!=3||cells[0]=="词条"&&cells[1]=="读音"&&cells[2]=="释义")continue;
                     string kana=Hira(cells[1]);
                     var terms=packed?cells[0].Split('\u001f'):new[]{cells[0]};
                     foreach(string term in terms)yield return new TsvEntry{Term=term,Reading=kana,Definition=cells[2],Order=order};

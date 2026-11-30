@@ -19,6 +19,8 @@ if($PreparedData) {
 }
 & $Python (Join-Path $taskRoot 'tools/compile_plans.py') @planArgs
 if($LASTEXITCODE){throw 'Reviewed plan generation failed'}
+& $Python (Join-Path $taskRoot 'tools/compile_cg_captions.py')
+if($LASTEXITCODE){throw 'CG caption generation failed'}
 $objects=@()
 foreach($source in @('buffer.c','hook.c','trampoline.c','hde\hde64.c')) {
     $object=Join-Path $buildRoot ([IO.Path]::GetFileNameWithoutExtension($source)+'.o')

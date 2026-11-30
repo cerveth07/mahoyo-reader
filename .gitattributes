@@ -3,6 +3,10 @@
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 *.md text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.inc text eol=lf
+*.cs text eol=lf
 *.ctd -text
 *.png binary
 *.jpg binary
@@ -13,3 +17,6 @@
 /data-prep/reviewed-text-pairs.json text eol=lf
 /data-prep/reading-overrides.json text eol=lf
 /data-prep/reviewed-word-cards.jsonl text eol=lf
+/data-prep/jlpt-supplement.tsv text eol=lf
+/data-prep/cg-captions.json text eol=lf
+/licenses/NotoSerifSC-OFL.txt text eol=lf

@@ -27,7 +27,7 @@ try {
         foreach($pin in $pins.PSObject.Properties){
             $name=$pin.Name
             if($name -eq 'mahoyo-ja-zh-optional.zip'){
-                $data=Read-Member $outer ('可选词典/'+$name)
+                $data=Read-Member $payload ('mahoyo-yomibito/mahoyo-learning/local/'+$name)
                 $dest=Join-Path $root ('dist/'+$name)
             } elseif($name -eq 'license-research.md'){
                 $data=Read-Member $outer $name

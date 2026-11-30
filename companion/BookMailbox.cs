@@ -40,9 +40,12 @@ namespace Mahoyo.Book {
             AssignHandle(hwnd);
         }
         public static bool Forward(string root,string[] args){
+            if(args.Length==0)return false;
             IntPtr target=FindWindowEx(MessageOnly,IntPtr.Zero,ClassName,root);
             if(target==IntPtr.Zero)return false;
-            uint pid;GetWindowThreadProcessId(target,out pid);AllowSetForegroundWindow(pid);
+            if(args[0]!="add"){
+                uint pid;GetWindowThreadProcessId(target,out pid);AllowSetForegroundWindow(pid);
+            }
             string value=String.Join("\n",args);
             var packet=new Packet{signature=new IntPtr(Signature),bytes=2*value.Length,text=Marshal.StringToHGlobalUni(value)};
             try{
@@ -57,7 +60,8 @@ namespace Mahoyo.Book {
             if(packet.signature!=new IntPtr(Signature)||packet.text==IntPtr.Zero||packet.bytes<2||packet.bytes>512||(packet.bytes&1)!=0)return;
             string[] args=Marshal.PtrToStringUni(packet.text,packet.bytes/2).Split('\n');
             long number;
-            if(args.Length>5||!new[]{"words","sentences","export-sentences","dict","legend","pick","edit"}.Contains(args[0])
+            if(args.Length>5||!new[]{"words","sentences","export-sentences","dict","legend","pick","edit","card","add"}.Contains(args[0])
+                ||((args[0]=="card"||args[0]=="add")&&args.Length!=5)
                 ||args.Skip(1).Any(x=>!Int64.TryParse(x,out number)))return;
             receive(args);m.Result=new IntPtr(1);
         }

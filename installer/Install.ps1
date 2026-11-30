@@ -60,7 +60,7 @@ function Read-StudyPackage([string]$PackageRoot) {
         throw 'package-manifest.json is missing. Use a complete sample package.'
     }
     $document = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-    $required = @('d3d9.dll','mahoyo-learning/local/story.dat','mahoyo-learning/local/provenance.json','mahoyo-learning/local/StudyBook.exe','mahoyo-learning/local/word-index.dat','mahoyo-learning/local/NotoSerifSC-Medium.ttf','mahoyo-learning/local/NotoSerifSC-OFL.txt','mahoyo-learning/local/shogakukan.zip')
+    $required = @('d3d9.dll','mahoyo-learning/local/story.dat','mahoyo-learning/local/provenance.json','mahoyo-learning/local/StudyBook.exe','mahoyo-learning/local/word-index.dat','mahoyo-learning/local/NotoSerifSC-Medium.ttf','mahoyo-learning/local/NotoSerifSC-OFL.txt','mahoyo-learning/local/shogakukan.zip','mahoyo-learning/local/mahoyo-ja-zh-optional.zip')
     if ($document.format -ne 'mahoyo-learning-package-v1' -or @($document.files).Count -ne $required.Count) {
         throw 'The package integrity manifest has an unsupported format or file list.'
     }
@@ -199,6 +199,7 @@ function Install-StudyMod([string]$SelectedGamePath, [string]$PackageRoot) {
         @{relative='mahoyo-learning/local/StudyBook.exe'; destination=(Join-Path $localRoot 'StudyBook.exe')},
         @{relative='mahoyo-learning/local/word-index.dat'; destination=(Join-Path $localRoot 'word-index.dat')},
         @{relative='mahoyo-learning/local/shogakukan.zip'; destination=(Join-Path $localRoot 'shogakukan.zip')},
+        @{relative='mahoyo-learning/local/mahoyo-ja-zh-optional.zip'; destination=(Join-Path $localRoot 'mahoyo-ja-zh-optional.zip')},
         @{relative='mahoyo-learning/local/NotoSerifSC-Medium.ttf'; destination=(Join-Path $localRoot 'NotoSerifSC-Medium.ttf')},
         @{relative='mahoyo-learning/local/NotoSerifSC-OFL.txt'; destination=(Join-Path $localRoot 'NotoSerifSC-OFL.txt')}
     )

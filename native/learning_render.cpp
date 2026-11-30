@@ -10,6 +10,7 @@
 #include <cwchar>
 #include <initializer_list>
 #include <limits>
+#include <sstream>
 #include <utility>
 
 namespace mh {
@@ -594,6 +595,30 @@ Raster rasterText(const std::wstring& text,int pixelHeight,std::uint32_t argb,
     return rasterTextWeighted(text,pixelHeight,argb,fontFace?fontFace:uiFace(),FW_NORMAL,0);
 }
 
+Raster makeCgCaption(const std::wstring& text,int pixelHeight,int width,int height,bool light){
+    if(width<16||height<14||text.empty())return {};
+    const auto color=light?reader_palette::argb::Caption:0xff603f31u;
+    const int border=light?1:0;
+    for(int px=pixelHeight;px>=std::max(15,pixelHeight-7);--px){
+        std::vector<Raster> lines;
+        std::wistringstream paragraphs(text);
+        std::wstring paragraph;
+        while(std::getline(paragraphs,paragraph))
+            for(const auto& line:uniformLines(paragraph,width-2*border-3,px,readerFace(),FW_MEDIUM))
+                lines.push_back(rasterTextWeighted(line,px,color,readerFace(),FW_MEDIUM,border,0,true));
+        int w=0,h=0;
+        const int gap=std::max(3,px/5);
+        for(const auto& line:lines){w=std::max(w,line.w);h+=line.h+gap;}
+        if(!lines.empty())h-=gap;
+        if(w<=0||h<=0||w>width||h>height)continue;
+        Raster out{w,h,std::vector<std::uint32_t>(size_t(w)*h)};
+        int y=0;
+        for(const auto& line:lines){over(out,line,0,y);y+=line.h+gap;}
+        return out;
+    }
+    return {};
+}
+
 bool clauseAt(const ClauseAnchors& anchors,size_t offset,ClauseRange& range){
     if(anchors.size()<3||offset<anchors.front().first||offset>=anchors.back().first)return false;
     auto end=std::upper_bound(anchors.begin(),anchors.end(),offset,[](size_t pos,const auto& a){return pos<a.first;});
@@ -1057,40 +1082,46 @@ Raster makeToast(const std::wstring& text,int scale){
 
 struct WordActionLabels{
     int margin,band,inset;
-    Raster main,range,sentence;
-    int width() const{return main.w+range.w+sentence.w+6*margin+2*inset;}
+    Raster main,extra,range,sentence;
+    int padding()const{return (extra.w>0?8:6)*margin+2*inset;}
+    int width() const{return main.w+extra.w+range.w+sentence.w+padding();}
 };
-static WordActionLabels wordActionLabels(const std::wstring& primary,int scale){
+static WordActionLabels wordActionLabels(const std::wstring& primary,const std::wstring& secondary,int scale){
     auto px=[scale](int n){return std::max(1,(n*scale+50)/100);};
     const int labelPx=std::max(15,px(18));
-    WordActionLabels labels{px(12),std::max(28,px(37)),px(3),
+    WordActionLabels labels{px(secondary.empty()?12:9),std::max(28,px(37)),px(3),
         rasterText(primary,labelPx,reader_palette::argb::Accent),
+        secondary.empty()?Raster{}:rasterText(secondary,labelPx,reader_palette::argb::Muted),
         rasterText(L"调整词界",labelPx,reader_palette::argb::Muted),
         rasterText(L"收藏原句",labelPx,reader_palette::argb::Muted)};
-    const int space=420*scale/100-6*labels.margin-2*labels.inset;
-    const int ink=labels.main.w+labels.range.w+labels.sentence.w;
+    const int space=420*scale/100-labels.padding();
+    const int ink=labels.main.w+labels.extra.w+labels.range.w+labels.sentence.w;
     if(ink>space){
         labels.main=resizedWidth(labels.main,space*labels.main.w/ink);
+        if(labels.extra.w)labels.extra=resizedWidth(labels.extra,space*labels.extra.w/ink);
         labels.range=resizedWidth(labels.range,space*labels.range.w/ink);
         labels.sentence=resizedWidth(labels.sentence,space*labels.sentence.w/ink);
     }
     return labels;
 }
-Raster withWordActions(const Raster& body,const std::wstring& primary,int scale,Box& edit,Box& select,Box& save,bool compact){
-    auto labels=wordActionLabels(primary,scale);
+Raster withWordActions(const Raster& body,const std::wstring& primary,const std::wstring& secondary,
+                       int scale,Box& edit,Box& extra,Box& select,Box& save,bool compact){
+    auto labels=wordActionLabels(primary,secondary,scale);
     if(!compact)labels.band+=(6*scale+50)/100;
-    const auto& [margin,band,inset,main,range,sentence]=labels;
-    const int rangeW=range.w+2*margin,saveW=sentence.w+2*margin;
+    const auto& [margin,band,inset,main,other,range,sentence]=labels;
+    const int rangeW=range.w+2*margin,saveW=sentence.w+2*margin,extraW=other.w?other.w+2*margin:0;
     const int w=std::max(body.w,labels.width()),h=body.h+band;
     auto card=tooltipSurface(w,h);
     for(int y=1;y<body.h-1;++y)
         std::copy_n(body.pixels.begin()+std::size_t(y)*body.w+1,body.w-2,card.pixels.begin()+std::size_t(y)*w+1);
-    const int split=w-inset-saveW-rangeW;
+    const int split=w-inset-saveW-rangeW-extraW;
     for(int y=body.h;y<h-1;++y)for(int x=1;x<w-1;++x){
         card.pixels[std::size_t(y)*w+x]=(y==body.h&&x>=margin&&x<w-margin)?reader_palette::argb::CardActionDivider:reader_palette::argb::RaisedActionFill;
     }
-    edit={inset,body.h+1,split,h-2};select={split,body.h+1,split+rangeW,h-2};save={select.r,body.h+1,w-inset,h-2};
+    edit={inset,body.h+1,split,h-2};extra=extraW?Box{split,body.h+1,split+extraW,h-2}:Box{};
+    select={split+extraW,body.h+1,split+extraW+rangeW,h-2};save={select.r,body.h+1,w-inset,h-2};
     over(card,main,edit.l+margin,body.h+(band-main.h)/2);
+    if(extraW)over(card,other,extra.l+margin,body.h+(band-other.h)/2);
     over(card,range,select.r-margin-range.w,body.h+(band-range.h)/2);
     over(card,sentence,save.r-margin-sentence.w,body.h+(band-sentence.h)/2);
     return card;
@@ -1191,7 +1222,7 @@ static Raster pitchBand(const std::wstring& line,const std::vector<std::wstring>
 Raster makeTooltip(const std::wstring& term,const std::wstring& reading,
                    const std::wstring& pos,const std::wstring& definition,
                    const std::wstring& level,const std::wstring& pitch,
-                   int width,int scale,CardContent content,const std::wstring& primaryAction) {
+                   int width,int scale,CardContent content,const std::wstring& primaryAction,const std::wstring& secondaryAction) {
     scale=std::clamp(scale,50,250); width=std::clamp(width,180,1600);
     auto sp=[scale](int n){return std::max(1,(n*scale+50)/100);};
     const int pad=sp(18), gap=sp(9), maxHeight=sp(300);
@@ -1291,7 +1322,7 @@ Raster makeTooltip(const std::wstring& term,const std::wstring& reading,
     const int floor=translation?sp(10):detailPx;
     for(int px=std::max(floor,sp(22));px>=floor;--px){used=layout(px);if(used<=maxHeight)break;}
     if(!translation){
-        const int actionWidth=primaryAction.empty()?0:wordActionLabels(primaryAction,scale).width();
+        const int actionWidth=primaryAction.empty()?0:wordActionLabels(primaryAction,secondaryAction,scale).width();
         const int fitted=std::min(width,std::max({sp(260),contentWidth+2*pad,actionWidth}));
         if(badgePiece)pieces[badgePiece-1].x-=width-fitted;
         width=fitted;

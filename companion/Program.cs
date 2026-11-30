@@ -13,6 +13,7 @@ namespace Mahoyo.Book {
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern uint RegisterWindowMessage(string text);
         [DllImport("user32.dll")]static extern bool PostMessage(IntPtr h,uint msg,IntPtr a,IntPtr b);
         [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
         [DllImport("user32.dll")]static extern bool IsWindow(IntPtr h);
         [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")]static extern IntPtr Owner64(IntPtr window,int index,IntPtr value);
         [DllImport("user32.dll",EntryPoint="SetWindowLongW")]static extern int Owner32(IntPtr window,int index,int value);
@@ -53,6 +54,17 @@ namespace Mahoyo.Book {
         public static void MarkOriginal(Selection s){if(HasGame)PostMessage(owner,RegisterWindowMessage("MahoyoYomibito.MarkOriginal.v1"),new IntPtr(s.Row),new IntPtr(s.A|(s.B<<16)));}
         internal static void NotesChanged(){if(HasGame)PostMessage(owner,RegisterWindowMessage("MahoyoYomibito.SentenceNotesChanged.v1"),IntPtr.Zero,IntPtr.Zero);}
         public static void Changed(){if(owner!=IntPtr.Zero&&IsWindow(owner))PostMessage(owner,RegisterWindowMessage("MahoyoYomibito.PersonalChanged.v1"),IntPtr.Zero,IntPtr.Zero);}
+        static IntPtr GameWindow(string[] args){
+            long value;
+            return args.Length>1&&Int64.TryParse(args[1],out value)?new IntPtr(value):IntPtr.Zero;
+        }
+        static void ReportWordAdded(IntPtr game,bool ok){
+            if(game!=IntPtr.Zero&&IsWindow(game))
+                PostMessage(game,RegisterWindowMessage("MahoyoYomibito.WordAdded.v1"),new IntPtr(ok?1:0),IntPtr.Zero);
+        }
+        static Selection Select(Corpus data,string[] args){
+            return data.Select(int.Parse(args[2]),int.Parse(args[3]),int.Parse(args[4]));
+        }
         sealed class Resident:ApplicationContext,IMessageFilter {
             readonly string root,local;
             readonly Dictionaries dict;
@@ -110,14 +122,38 @@ namespace Mahoyo.Book {
                     current.Hide();
                     if(current!=library)current.Dispose();
                 }
-                current=form;form.Show();Own(form);form.Activate();form.Refresh();
+                current=form;Own(form);form.Show();Own(form);
+                if(HasGame&&(form is WordCardForm||form is EditorForm)){
+                    const uint keepBounds=0x0001|0x0002, noActivate=0x0010, noOwnerZOrder=0x0200;
+                    SetWindowPos(form.Handle,IntPtr.Zero,0,0,0,0,keepBounds|noActivate|noOwnerZOrder);
+                }
+                form.Activate();form.Refresh();
             }
             void ModalClosed(object sender,FormClosedEventArgs e){
                 if(pending==null)return;
                 var next=pending;pending=null;Queue(next);
             }
+            Task<Notebook> LoadNotebook(StartupTiming timing){
+                if(loading==null||loading.IsFaulted||loading.IsCanceled)loading=Task.Run(()=>{
+                    var data=new Corpus(local,timing==null?null:new Action<string>(timing.Stage));
+                    var notebook=new Notebook(root,data);notebook.EnsureEdition();return notebook;
+                });
+                return loading;
+            }
+            async void AddWord(string[] args){
+                var game=GameWindow(args);
+                if(!HasGame&&game!=IntPtr.Zero&&IsWindow(game))owner=game;
+                idle.Restart();
+                try{
+                    var book=await LoadNotebook(null);
+                    if(dispatcher.IsDisposed)return;
+                    book.Add(Select(book.Data,args));
+                    ReportWordAdded(game,true);
+                }catch(Exception){ReportWordAdded(game,false);}
+            }
             async void Open(string[] args){
                 if(args.Length==0)args=new[]{"words"};
+                if(args[0]=="add"){AddWord(args);return;}
                 if(current!=null&&!current.Enabled){
                     pending=args;var modal=Form.ActiveForm;
                     if(modal!=null&&modal!=current){
@@ -129,9 +165,9 @@ namespace Mahoyo.Book {
                     pending=args;current.Activate();return;
                 }
                 idle.Restart();int request=++generation;
-                long h;if(args.Length>1&&Int64.TryParse(args[1],out h))owner=new IntPtr(h);
+                if(args.Length>1)owner=GameWindow(args);
                 string mode=args[0];bool sentences=mode=="sentences"||mode=="export-sentences";
-                bool pick=mode=="pick",edit=mode=="edit";
+                bool pick=mode=="pick",edit=mode=="edit",card=mode=="card";
                 var timing=GetPrivateProfileInt("study","log_enabled",0,Path.Combine(root,"settings.ini"))!=0?
                     new StartupTiming(root,mode,cold):null;
                 cold=false;
@@ -140,24 +176,19 @@ namespace Mahoyo.Book {
                         ShowForm(mode=="dict"?(Form)Prepare(new SourcesForm(dict)):Prepare(new LegendForm()));
                         if(timing!=null){timing.Stage("frame");timing.Stage("ready");}return;
                     }
-                    if(!pick&&!edit){
+                    if(!pick&&!edit&&!card){
                         if(library==null)library=Prepare(new LibraryForm(dict,sentences));
                         ShowForm(library);
                     }else if(loading==null||!loading.IsCompleted)
-                        ShowForm(Prepare(new LoadingForm(pick?"选择词界":"补释义",pick?484:512,pick?582:624)));
+                        ShowForm(Prepare(new LoadingForm(pick?"选择词界":card?"词卡":"补释义",pick?484:card?460:512,pick?582:card?424:624)));
                     if(timing!=null)timing.Stage("frame");
-                    if(loading==null||loading.IsFaulted){
-                        loading=Task.Run(()=>{
-                            var data=new Corpus(local,timing==null?null:new Action<string>(timing.Stage));
-                            var notebook=new Notebook(root,data);notebook.EnsureEdition();return notebook;
-                        });
-                    }
-                    var book=await loading;
+                    var book=await LoadNotebook(timing);
                     if(request!=generation||dispatcher.IsDisposed)return;
                     if(pick){ShowForm(Prepare(new PickerForm(book,dict,int.Parse(args[2]),args.Length>3?int.Parse(args[3]):-1,args.Length>4?int.Parse(args[4]):-1)));}
-                    else if(edit){
-                        var selection=book.Data.Select(int.Parse(args[2]),int.Parse(args[3]),int.Parse(args[4]));
-                        ShowForm(Prepare(new EditorForm(book,dict,selection,book.Find(selection))));
+                    else if(edit||card){
+                        var selection=Select(book.Data,args);
+                        if(card)ShowForm(Prepare(new WordCardForm(book,dict,selection)));
+                        else ShowForm(Prepare(new EditorForm(book,dict,selection,book.Find(selection))));
                     }else{
                         library.OpenPage(book,sentences);library.Refresh();
                     }
@@ -213,7 +244,8 @@ namespace Mahoyo.Book {
             AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling",false);
             AppContext.SetSwitch("Switch.System.IO.BlockLongPaths",false);
             try{return Run(args);}catch(Exception ex){
-                if(!args.Any(a=>a.StartsWith("--")))MessageBox.Show(ex.GetBaseException().Message,"魔夜读本",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                if(args.Length>0&&args[0]=="add")ReportWordAdded(GameWindow(args),false);
+                else if(!args.Any(a=>a.StartsWith("--")))MessageBox.Show(ex.GetBaseException().Message,"魔夜读本",MessageBoxButtons.OK,MessageBoxIcon.Information);
                 else Console.Error.WriteLine(ex.GetBaseException().Message);
                 return 1;
             }

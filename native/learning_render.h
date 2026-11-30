@@ -52,6 +52,7 @@ struct ChineseLayout {
 
 Raster rasterText(const std::wstring& text, int pixelHeight, std::uint32_t argb,
                   const wchar_t* fontFace=nullptr);
+Raster makeCgCaption(const std::wstring& text, int pixelHeight, int width, int height, bool light);
 
 // bodyLines must contain the actual visible Japanese glyph bounds, in local
 // texture pixels. Existing ruby space must be available above those bounds.
@@ -94,13 +95,14 @@ Raster makeTooltip(const std::wstring& term, const std::wstring& reading,
                    const std::wstring& pos, const std::wstring& definition,
                    const std::wstring& level, const std::wstring& pitch,
                    int width=420, int scale=100, CardContent content=CardContent::Word,
-                   const std::wstring& primaryAction=L"");
+                   const std::wstring& primaryAction=L"",const std::wstring& secondaryAction=L"");
 
 // A reading-only hover uses compact, measured content with no badge or definition.
 Raster makeReadingBubble(const std::wstring& term, const std::wstring& reading, int scale);
 
 // These rectangles are relative to the complete painted card and also drive its hit targets.
-Raster withWordActions(const Raster& body,const std::wstring& primary,int scale,Box& edit,Box& select,Box& save,bool compact=false);
+Raster withWordActions(const Raster& body,const std::wstring& primary,const std::wstring& secondary,
+                       int scale,Box& main,Box& extra,Box& select,Box& save,bool compact=false);
 // Apply to the complete card, after any action bar is attached.
 void roundCardCorners(Raster& card,int scale);
 Raster makeToast(const std::wstring& text,int scale);

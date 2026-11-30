@@ -18,11 +18,13 @@ bool loadInflections(const std::map<int,Record>& story){
         const wchar_t* hex=L"0123456789abcdef";
         for(size_t j=0;j<hash.size();++j)if(digest[2*j]!=hex[hash[j]>>4]||digest[2*j+1]!=hex[hash[j]&15])return false;
         unsigned n=r.u();if(n>200000)return false;
-        std::vector<PartRole> roles;roles.reserve(n);
+        struct Lexeme{PartRole role;std::wstring base;};
+        std::vector<Lexeme> lexemes;lexemes.reserve(n);
         for(unsigned j=0;j<n;++j){
             auto base=r.s();r.s();auto pos=r.s();
             bool ending=pos==L"助動詞"||(pos==L"助詞"&&(base==L"て"||base==L"で"));
-            roles.push_back(ending?PartRole::Ending:(pos==L"動詞"||pos==L"形容詞")?PartRole::Inflects:PartRole::Other);
+            const auto role=ending?PartRole::Ending:(pos==L"動詞"||pos==L"形容詞")?PartRole::Inflects:PartRole::Other;
+            lexemes.push_back({role,std::move(base)});
         }
         n=r.u();if(n>200000)return false;
         std::vector<std::wstring> readings;readings.reserve(n);
@@ -35,35 +37,40 @@ bool loadInflections(const std::map<int,Record>& story){
             std::vector<Token> tokens;tokens.reserve(n);
             for(unsigned j=0;j<n;++j){
                 auto pair=r.u();Token t{pair&65535,pair>>16,r.u(),r.u()};
-                if(t.b<=t.a||t.b>row.clean.size()||t.lex>=roles.size()||t.reading>=readings.size()||(!tokens.empty()&&tokens.back().b>t.a))return false;
+                if(t.b<=t.a||t.b>row.clean.size()||t.lex>=lexemes.size()||t.reading>=readings.size()||(!tokens.empty()&&tokens.back().b>t.a))return false;
                 tokens.push_back(t);
             }
-            for(size_t j=0;j+1<tokens.size();++j){
+            for(size_t j=0;j<tokens.size();++j){
                 auto head=tokens[j];
-                if(roles[head.lex]!=PartRole::Inflects||tokens[j+1].a!=head.b||roles[tokens[j+1].lex]!=PartRole::Ending)continue;
-                auto study=std::find_if(row.words.begin(),row.words.end(),[&](const Word& w){
-                    return w.start==head.a&&w.end==head.b&&(w.level==L"N1"||w.level==L"N2");
-                });
-                if(study==row.words.end())continue;
+                if(lexemes[head.lex].role!=PartRole::Inflects)continue;
                 InflectedSpan span{head.b,head.b,{}};
                 for(size_t k=j+1;k<tokens.size();++k){
-                    auto t=tokens[k];if(t.a!=span.end||roles[t.lex]!=PartRole::Ending)break;
+                    auto t=tokens[k];if(t.a!=span.end||lexemes[t.lex].role!=PartRole::Ending)break;
                     if(std::any_of(row.words.begin(),row.words.end(),[&](const Word& w){
                         return w.start<t.b&&w.end>t.a&&w.level!=L"补注";
                     }))break;
                     span.end=t.b;span.suffixReading+=readings[t.reading];
                 }
-                if(span.end>head.b)parsed.emplace(std::make_pair(id,head.a),std::move(span));
+                if(span.end>head.b||row.clean.compare(head.a,head.b-head.a,lexemes[head.lex].base)!=0)
+                    parsed.emplace(std::make_pair(id,head.a),std::move(span));
             }
         }
         if(r.p!=r.b.size())return false;
         inflections.swap(parsed);return true;
     }catch(...){return false;}
 }
+std::pair<int,int> inflectionAt(int id,int offset){
+    if(offset<0)return {-1,-1};
+    auto next=inflections.upper_bound({id,uint32_t(offset)});
+    if(next==inflections.begin())return {-1,-1};
+    const auto& [key,span]=*std::prev(next);
+    if(key.first!=id||uint32_t(offset)>=span.end)return {-1,-1};
+    return {int(key.second),int(span.end)};
+}
 Word displayedForm(const Record& row,const Word& word){
-    if(word.level!=L"N1"&&word.level!=L"N2")return word;
+    if(word.level!=L"N1"&&word.level!=L"N2"&&word.level!=L"N3"&&word.level!=L"N4")return word;
     auto hit=inflections.find({row.id,word.start});
-    if(hit==inflections.end()||hit->second.stemEnd!=word.end)return word;
+    if(hit==inflections.end()||hit->second.stemEnd!=word.end||hit->second.end==word.end)return word;
     Word display=word;display.end=hit->second.end;
     display.term=row.clean.substr(word.start,display.end-word.start);
     display.reading+=hit->second.suffixReading;

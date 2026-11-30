@@ -1,4 +1,4 @@
-enum class StudyAction{None,Mode,Shelf,SaveSentence,SaveWord,Translation,EditWord,Orb,SelectRange,PickLine,CardSentence};
+enum class StudyAction{None,Mode,Shelf,SaveSentence,SaveWord,Translation,EditWord,AddWord,OpenWord,Orb,SelectRange,PickLine,CardSentence};
 struct StudyTarget{StudyAction action=StudyAction::None;int id=-1;WordSpan span{-1,-1};};
 struct StudyButton{mh::Box box;StudyTarget target;std::wstring text;};
 struct StudyFrame{
@@ -28,7 +28,10 @@ StudyTarget glyphAt(const StudyFrame& frame,int id,int x,int y){
     }
     return {};
 }
-bool cardHit(StudyAction a){return a==StudyAction::SelectRange||a==StudyAction::EditWord||a==StudyAction::CardSentence;}
+bool cardHit(StudyAction a){
+    return a==StudyAction::SelectRange||a==StudyAction::EditWord||a==StudyAction::AddWord||
+           a==StudyAction::OpenWord||a==StudyAction::CardSentence;
+}
 bool lineEndHit(StudyAction a){return a==StudyAction::SaveSentence||a==StudyAction::Translation;}
 bool invisibleHit(StudyAction a){return cardHit(a)||a==StudyAction::PickLine||lineEndHit(a);}
 int debugRevealed=-1;
@@ -48,6 +51,7 @@ struct HoverDwell{
     }
 } dwell;
 constexpr ULONGLONG supplementalHoverMs=400;
+bool delayedWord(const Word& word){return word.level==L"补注"||word.level==L"N3"||word.level==L"N4";}
 struct SupplementalDwell{
     POINT previousMouse{};
     uint64_t page=0;
@@ -65,7 +69,7 @@ struct SupplementalDwell{
             return false;
         }
         if(moved)waitingForMove=false;
-        if(waitingForMove||!word||word->level!=L"补注"){
+        if(waitingForMove||!word||!delayedWord(*word)){
             record=-1;
             return false;
         }
@@ -117,6 +121,13 @@ void runStudyAction(HWND window,StudyTarget target){
             break;
         case StudyAction::EditWord:
             if(!launchBook(window,L"edit",target.id,target.span.first,target.span.second))notice(L"读本未能打开，请检查安装包");
+            break;
+        case StudyAction::AddWord:
+            if(!launchBook(window,L"add",target.id,target.span.first,target.span.second))notice(L"加入生词本失败，请重试");
+            break;
+        case StudyAction::OpenWord:
+            if(!launchBook(window,L"card",target.id,target.span.first,target.span.second))notice(L"词卡未能打开，请检查安装包");
+            else if(recordLookups)queueRecent(target.id,target.span);
             break;
         case StudyAction::Mode:{
             bool dual=!inlineTranslation.load();inlineTranslation=dual;

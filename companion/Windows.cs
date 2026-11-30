@@ -205,7 +205,8 @@ namespace Mahoyo.Book {
             const TextFormatFlags fmt=TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix;
             var text=Rectangle.Inflate(r,-10,0);
             if(sense!=null){
-                string source=sense.Source.Contains("統合辞書")?"小学馆":sense.Source=="mahoyo-ja-zh-optional"?"Tomoshi":sense.Source;
+                string source=sense.Source.Contains("統合辞書")?"小学馆":
+                    sense.Source=="Tomoshi 日中词典"||sense.Source=="mahoyo-ja-zh-optional"?"Tomoshi":sense.Source;
                 int w=Math.Min(text.Width/3,TextRenderer.MeasureText(source,Font).Width+4);
                 var end=new Rectangle(text.Right-w,text.Top,w,text.Height);
                 TextRenderer.DrawText(e.Graphics,source,Font,end,PanelForm.Muted,fmt|TextFormatFlags.Right);
@@ -340,6 +341,13 @@ namespace Mahoyo.Book {
             StyleInput(box);
             return Row(new ReaderField(box,box.Height));
         }
+        protected TextBox ReadingEditor(string term,string value){
+            if(!Corpus.HasKanji(term))return null;
+            Caption("假名读音");
+            var box=new ReaderTextBox{Text=value,Font=ReaderStyle.JapaneseBody,Height=32,MaxLength=200,AccessibleName="假名读音"};
+            Input(box);
+            return box;
+        }
         protected static void StyleInput(TextBox box){
             box.BackColor=Field;box.ForeColor=Body;box.BorderStyle=BorderStyle.None;
         }
@@ -357,16 +365,19 @@ namespace Mahoyo.Book {
         internal EditorForm(Notebook book,Dictionaries dict,Selection s,Note note):base("补释义",512,624){
             this.book=book;this.dict=dict;word=s;existing=note;
             if(existing!=null&&existing.Signature!=null&&existing.Signature.StartsWith("F")){s.Base=existing.Base;s.Kana=existing.Kana;s.Signature=existing.Signature;}
-            Row(new HeadwordLine(s.Base,s.Kana));
+            string originalReading=existing==null?s.Kana:existing.DisplayKana;
+            Row(new HeadwordLine(s.Base,originalReading));
             if(s.Form!=s.Base)Caption("原文词形　"+s.Form);
             Row(new PassageView(book.Data.Rows[s.Row].Ja,s.A,s.B));
+            var reading=ReadingEditor(s.Base,originalReading);
             Rule();status=Caption("正在查询本机词典…");options=new ReaderList(82){AccessibleName="参考义项"};
             optionField=Row(new ReaderField(options,82){Visible=false});
             Caption("我的释义");meaning=new ReaderTextBox{Multiline=true,MaxLength=4000,Height=88,AccessibleName="我的释义",Text=existing==null?s.Hint:existing.Meaning};ExpandRow(Input(meaning),340);
             local=new ReaderToggle("仅记在本句",!s.CanRepeat||(existing!=null&&existing.Row>=0)){Enabled=s.CanRepeat,Size=new Size(138,30)};
             var scope=Row(new Panel{Height=local.Height});scope.Controls.Add(local);
-            var actions=Footer();save=ActionButton(actions,"保存释义",()=>{book.Save(s,meaning.Text,local.Checked);Program.Changed();DialogResult=DialogResult.OK;Close();},true);
-            save.Enabled=!String.IsNullOrWhiteSpace(meaning.Text);meaning.TextChanged+=(a,b)=>save.Enabled=!String.IsNullOrWhiteSpace(meaning.Text);
+            var actions=Footer();save=ActionButton(actions,"保存释义",()=>{book.Save(s,meaning.Text,local.Checked,reading==null?null:reading.Text);Program.Changed();DialogResult=DialogResult.OK;Close();},true);
+            Action ready=()=>save.Enabled=existing!=null||!String.IsNullOrWhiteSpace(meaning.Text)||(reading!=null&&reading.Text!=originalReading);
+            ready();meaning.TextChanged+=(a,b)=>ready();if(reading!=null)reading.TextChanged+=(a,b)=>ready();
             if(existing!=null&&!existing.Examples.Any(e=>e.Row==s.Row&&e.A==s.A))ActionButton(actions,"记这条例句",()=>{book.Remember(existing.Id,s);Program.Changed();Close();});
             if(Program.HasGame)ActionButton(actions,"收藏词和原句",()=>{Program.MarkOriginal(s);Close();});
             options.SelectedIndexChanged+=(a,b)=>{var item=options.SelectedItem as Candidate;if(item!=null)meaning.Text=item.Text;};
@@ -387,10 +398,58 @@ namespace Mahoyo.Book {
             }catch(Exception ex){if(!IsDisposed&&!Disposing)status.Text=ex.GetBaseException().Message;}
         }
     }
+    sealed class WordCardForm:PanelForm {
+        public WordCardForm(Notebook book,Dictionaries dictionaries,Selection word):base("词卡",460,424){
+            var note=book.Find(word);
+            Row(new HeadwordLine(word.Base,note==null?word.Kana:note.DisplayKana));
+            if(word.Base!=word.Form)Caption("原文词形　"+word.Form);
+            var status=Caption("正在查词…");
+            var choices=new ReaderList(78){AccessibleName="词典义项"};
+            var choicesRow=Row(new ReaderField(choices,78){Visible=false});
+            var meaning=new ReaderTextBox{Multiline=true,ReadOnly=true,Height=86,AccessibleName="释义"};
+            ExpandRow(Input(meaning),330);
+            var actions=Footer();
+            bool needsGloss=note!=null&&String.IsNullOrWhiteSpace(note.Meaning);
+            bool saved=note!=null&&!needsGloss;
+            Button add=null;
+            Action update=()=>{
+                add.Text=saved?"已加入生词本":needsGloss?"补充释义":"加入生词本";
+                add.Enabled=!saved&&(!needsGloss||!String.IsNullOrWhiteSpace(meaning.Text));
+            };
+            add=ActionButton(actions,"加入生词本",()=>{
+                book.Add(word,meaning.Text);Program.Changed();
+                saved=true;update();
+            },true);
+            meaning.TextChanged+=(s,e)=>update();
+            update();
+            ActionButton(actions,note==null?"补释义":"编辑释义",()=>{
+                using(var editor=new EditorForm(book,dictionaries,word))if(editor.ShowDialog(this)==DialogResult.OK)Close();
+            });
+            choices.SelectedIndexChanged+=(s,e)=>{var item=choices.SelectedItem as Candidate;meaning.Text=item==null?"":item.Text;};
+            meaning.Text=note==null?word.Hint:note.Meaning;
+            Shown+=async (s,e)=>{
+                try{
+                    string errors="";
+                    var senses=await Task.Run(()=>dictionaries.Lookup(word,out errors));
+                    if(IsDisposed||Disposing)return;
+                    var hint=note==null?word.Hint:note.Meaning;
+                    if(!String.IsNullOrWhiteSpace(hint)){
+                        senses.RemoveAll(x=>x.Text==hint);
+                        senses.Insert(0,new Candidate{Source=note==null?"现有词卡":"生词本",Text=hint});
+                    }
+                    foreach(var sense in senses)choices.Items.Add(sense);
+                    choicesRow.Visible=senses.Count>0;
+                    if(senses.Count>0)choices.SelectedIndex=0;
+                    status.Text=senses.Count>0?"释义":errors.Length==0?"词典暂未收录，可以先收词":"词典读取失败，可以先收词";
+                    Fit();
+                }catch(Exception ex){if(!IsDisposed&&!Disposing)status.Text=ex.GetBaseException().Message;}
+            };
+        }
+    }
     class PickerForm:PanelForm {
         readonly Corpus corpus;readonly Dictionaries dictionaries;readonly int key;
         readonly List<Selection> units;readonly TextBox original;readonly ListBox choices;
-        readonly Label preview;readonly Button edit,left,right;Selection selected;int request;bool loading;
+        readonly Label preview;readonly Button edit,left,right,viewCard;Selection selected;int request;bool loading;
         public PickerForm(Notebook book,Dictionaries dict,int key):this(book,dict,key,-1,-1){}
         public PickerForm(Notebook book,Dictionaries dict,int key,int start,int end):base("选择词界",484,582){
             this.key=key;corpus=book.Data;dictionaries=dict;units=corpus.Units(key);
@@ -404,14 +463,17 @@ namespace Mahoyo.Book {
             var adjust=Bar();left=ActionButton(adjust,"向左扩一词",()=>Extend(true));right=ActionButton(adjust,"向右扩一词",()=>Extend(false));
             preview=Caption("");preview.Height=2*Font.Height+4;preview.AutoEllipsis=false;var actions=Footer();
             Action open=()=>{if(selected==null)return;using(var f=new EditorForm(book,dictionaries,selected)){if(f.ShowDialog(this)==DialogResult.OK)Close();}};
-            edit=ActionButton(actions,"用这个词",open,true);ActionButton(actions,"取消",Close);choices.DoubleClick+=(a,b)=>Safe(open);
+            edit=ActionButton(actions,"用这个词",open,true);
+            viewCard=ActionButton(actions,"查看词卡",()=>{if(selected!=null)using(var f=new WordCardForm(book,dictionaries,selected))f.ShowDialog(this);});
+            edit.Enabled=viewCard.Enabled=false;
+            ActionButton(actions,"取消",Close);choices.DoubleClick+=(a,b)=>Safe(open);
             Shown+=(a,b)=>{
                 int at=start>=0?start:units.Count==0?0:units[0].A;
                 FocusWord(at,end>start+1?end:-1);
             };
         }
         void ShowChoice(Selection s){
-            selected=s;edit.Enabled=s!=null;
+            selected=s;edit.Enabled=viewCard.Enabled=s!=null;
             left.Enabled=s!=null&&units.Any(u=>u.A<s.A&&u.B>=s.A);
             right.Enabled=s!=null&&units.Any(u=>u.B>s.B&&u.A<=s.B);
             if(s==null){preview.Text="请点选日文中的词。";return;}
@@ -459,8 +521,8 @@ namespace Mahoyo.Book {
             dict=d;Heading("离线词典");Caption("已启用的词典");
             list=new ReaderList(90){AccessibleName="已启用的词典"};ExpandRow(Row(new ReaderField(list,90)),240);
             var management=Bar();detach=ActionButton(management,"移除关联",()=>{var s=list.SelectedItem as Source;if(s!=null){dict.Remove(s);RefreshSources();}});
-            list.SelectedIndexChanged+=(s,e)=>{var source=list.SelectedItem as Source;detach.Enabled=source!=null&&source.Kind!="bundled";};
-            info=LabelRow("「补释义」可直接查随读本附带的小学馆辞书。也可导入其他词表，或关联本机电子辞书。",48);
+            list.SelectedIndexChanged+=(s,e)=>{var source=list.SelectedItem as Source;detach.Enabled=source!=null&&!source.BuiltIn;};
+            info=LabelRow("词卡和「补释义」可查内置的小学馆与 Tomoshi 词典。也可导入其他词表，或关联本机电子辞书。",48);
             var actions=Footer();ActionButton(actions,"导入词典",Import,true);ActionButton(actions,"关联本机词典",Link);
             RefreshSources();
         }
@@ -492,8 +554,8 @@ namespace Mahoyo.Book {
             Row(new GuideRow("只看对应译文","在「对照」中，把鼠标移到日文上停留约 0.25 秒，只显示对应中文。能对齐到分句时，细金线会标出对应范围。移到正文外恢复整页；推进剧情后需重新移动鼠标。",true));
             Row(new GuideRow("读音与音调","指向普通汉字词约 0.4 秒可看假名。完整词卡还显示释义；有音调曲线时，从左到右读每一拍的高低，末端小圆表示后接助词的音高。",true));
             Row(new GuideRow("最近查过","词卡或读音气泡显示满 0.8 秒就会留下记录。打开生词本，切到「最近查过」，可把词加入生词本、收藏原句或导出。最近 500 条里，同一处的词只留最新一次。",true));
-            Row(new GuideRow("补释义与点词","在词卡点「补释义」，从参考义项选一个或直接输入，再点「保存释义」。勾选「仅记在本句」可限制使用范围。碰到纯假名或词界不合适时，用悬浮球的「点词取词」选择范围。",true));
-            Row(new GuideRow("管理离线词典","「补释义」会查询读本自带的小学馆辞书。悬浮球里的「离线词典」还可导入词典 ZIP、三列 TSV，或关联本机 EBWin4 词典。",true));
+            Row(new GuideRow("查词与收词","点活用词可看辞书形，点「加入生词本」可以直接收词。汉字词的「补释义」可以一起改假名。碰到没有词卡的假名或选错词界时，用悬浮球的「点词取词」。",true));
+            Row(new GuideRow("管理离线词典","词卡可以查内置的小学馆与 Tomoshi 词典。「离线词典」也可导入 ZIP、三列 TSV，或关联本机 EBWin4 词典。",true));
             Row(new GuideRow("收藏与批注","点行尾书签收藏整句；F9 收藏鼠标所指的词或句。按 F10 打开「收藏夹」，选一句写批注，停笔约 0.8 秒或离开输入框会自动保存。搜索可查批注，导出时批注在最后一列。",false));
             ActionButton(Footer(),"返回阅读",Close,true);
         }
@@ -727,7 +789,7 @@ namespace Mahoyo.Book {
                 top=Paragraph(g,row.Zh,StoryTypeface.Small,ReaderStyle.Dim,pad,top,w,draw);
             }else if(note!=null){
                 top=Paragraph(g,note.Base,ReaderStyle.Headword,ReaderStyle.Body,pad,top,w,draw);
-                top=Paragraph(g,note.Kana,ReaderStyle.DetailJapanese,ReaderStyle.Accent,pad,top,w,draw)+gap;
+                top=Paragraph(g,note.DisplayKana,ReaderStyle.DetailJapanese,ReaderStyle.Accent,pad,top,w,draw)+gap;
                 top=Paragraph(g,note.Meaning,ReaderStyle.WordMeaning,ReaderStyle.Body,pad,top,w,draw)+gap;
                 top=Chip(g,note.Row<0?"下次遇到也显示":"仅本句","","",pad,top,w,gap,draw)+pad;
                 foreach(var example in Examples(note)){
@@ -889,7 +951,10 @@ namespace Mahoyo.Book {
             undo.Visible=false;content.Controls.Add(undo);undo.SendToBack();undoTimer.Tick+=(s,e)=>ClearUndo();
 
             var actions=Footer();
-            addLookup=ActionButton(actions,"加入生词本",EditSelected,true);
+            addLookup=ActionButton(actions,"加入生词本",()=>{
+                var hit=Current() as Lookup;if(hit==null)return;
+                book.Add(hit.Word);Program.Changed();Reload();
+            },true);
             saveLine=ActionButton(actions,"收藏原句",()=>{
                 var hit=Current() as Lookup;if(hit==null)return;
                 favorites.Restore(new FavoriteLine{Row=hit.Word.Row});Program.Changed();Reload();
@@ -987,9 +1052,7 @@ namespace Mahoyo.Book {
             if(hit!=null){using(var f=new EditorForm(book,dict,hit.Word,Notebook.Find(words,hit.Word)))f.ShowDialog(this);Reload();return;}
             var n=Current() as Note;
             if(n!=null){
-                using(var f=new TextEdit(n.Meaning))if(f.ShowDialog(this)==DialogResult.OK){
-                    book.Edit(n.Id,f.Value);Program.Changed();Reload();
-                }
+                using(var f=new TextEdit(book,n))if(f.ShowDialog(this)==DialogResult.OK)Reload();
                 return;
             }
             var line=Current() as FavoriteLine;
@@ -1034,9 +1097,9 @@ namespace Mahoyo.Book {
                             Value=hit,Tag=Notebook.Find(words,s)!=null?"已记":"",AccentTag=true});
                     }
                 }else foreach(var n in words.OrderBy(x=>x.Base)){
-                    bool matches=(n.Base+n.Kana+n.Meaning).Contains(q)||n.Examples.Any(ex=>ex.Row>=0&&ex.Row<book.Data.Rows.Length&&
+                    bool matches=(n.Base+n.DisplayKana+n.Meaning).Contains(q)||n.Examples.Any(ex=>ex.Row>=0&&ex.Row<book.Data.Rows.Length&&
                         (book.Data.Rows[ex.Row].Ja.Contains(q)||book.Data.Rows[ex.Row].Zh.Contains(q)));
-                    if(matches)list.Items.Add(new LibraryEntry{Ja=n.Base,Kana=n.Kana??"",Zh=n.Meaning,Value=n,Tag=n.Mastered?"已掌握":""});
+                    if(matches)list.Items.Add(new LibraryEntry{Ja=n.Base,Kana=n.DisplayKana??"",Zh=n.Meaning.Length==0?"待补释义":n.Meaning,Value=n,Tag=n.Mastered?"已掌握":""});
                 }
                 if(list.Items.Count>0){
                     int index=0;
@@ -1062,7 +1125,7 @@ namespace Mahoyo.Book {
             recentRefresh.Enabled=recent&&Visible;
             searchRow.PerformLayout();SetCue();
             export.Enabled=!empty;export.Text=phrases?"导出原句":"导出全部";
-            edit.Text=phrases?"选词补释义":"编辑释义";edit.Visible=!recent&&!empty;
+            edit.Text=phrases?"选词补释义":recent?"补释义":"编辑释义";edit.Visible=!empty;
             master.Visible=!phrases&&!recent&&!empty;
             addLookup.Visible=saveLine.Visible=clearRecent.Visible=recent&&!empty;
             export.BackColor=recent?ReaderStyle.Ink:Accent;export.ForeColor=recent?Body:Field;
@@ -1073,6 +1136,10 @@ namespace Mahoyo.Book {
         void ShowDetails(){
             object item=Current();var note=item as Note;
             addLookup.Enabled=saveLine.Enabled=edit.Enabled=master.Enabled=remove.Enabled=item!=null;
+            var hit=item as Lookup;
+            bool remembered=hit!=null&&Notebook.Find(words,hit.Word)!=null;
+            addLookup.Text=remembered?"已加入生词本":"加入生词本";
+            addLookup.Enabled=item!=null&&!remembered;
             master.Text=note!=null&&note.Mastered?"标为生词":"标为已掌握";
             var sentence=item as FavoriteLine;
             details.Annotation.Bind(sentence==null?-1:sentence.Row,sentence==null?"":SentenceNotes.Get(notesByRow,sentence.Row));
@@ -1080,10 +1147,12 @@ namespace Mahoyo.Book {
         }
     }
     class TextEdit:PanelForm {
-        readonly TextBox field;public string Value{get{return field.Text;}}
-        public TextEdit(string value):base("编辑个人释义",480,342){
-            Caption("个人释义");field=new ReaderTextBox{Text=value,Multiline=true,MaxLength=4000,Height=80,AccessibleName="个人释义"};ExpandRow(Input(field),900);
-            var actions=Footer();ActionButton(actions,"保存",()=>{if(!String.IsNullOrWhiteSpace(Value)){DialogResult=DialogResult.OK;Close();}},true);ActionButton(actions,"取消",Close);
+        public TextEdit(Notebook book,Note note):base("编辑个人释义",480,374){
+            var reading=ReadingEditor(note.Base,note.DisplayKana);
+            Caption("个人释义");var field=new ReaderTextBox{Text=note.Meaning,Multiline=true,MaxLength=4000,Height=80,AccessibleName="个人释义"};ExpandRow(Input(field),900);
+            var actions=Footer();ActionButton(actions,"保存",()=>{
+                book.Edit(note.Id,field.Text,reading==null?null:reading.Text);Program.Changed();DialogResult=DialogResult.OK;Close();
+            },true);ActionButton(actions,"取消",Close);
         }
     }
 }

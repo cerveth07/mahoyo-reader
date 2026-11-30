@@ -1,10 +1,10 @@
 {
-  "story.dat": "3abadd75344a5c144d32b34571bf564f9ed58fada0c07367d602351cfa2f9003",
-  "provenance.json": "ac457343ad6254dfb518862ec91b3f940ed926a75a3280f936bb6943b5861740",
-  "word-index.dat": "a133a0dfaaee3283bfe3393f4e9967d070588fff24b1a91da91d019490568802",
+  "story.dat": "b325c7af7bea4a694ca6bc770dc1a4c712861b2ff3ca76549e1d8a9a1ed0a56d",
+  "provenance.json": "667a5edbf728b5ad59b05b2c2ad1a4c0d2e3de1e1e8b46386b36d21f36a71f06",
+  "word-index.dat": "a289ede94e821b8599e8d8f0a97e2dff8d1ef9f5abfe27f853dbc56b9f1afd31",
   "NotoSerifSC-Medium.ttf": "f81e34dfe53d3880b6007608282c10786c3272bf6059f0c5d62a604fa6f1e6d5",
   "NotoSerifSC-OFL.txt": "d9fabe19869626256c48511b457e28c3715ec9e5526fbc408844908cf33e4511",
   "shogakukan.zip": "5b23eb36a7b242db18fe5e928885ae2312d68fb5fd6fa7727881f7cec554a641",
-  "mahoyo-ja-zh-optional.zip": "13cdde4d2ee4595c9975fa56aa04432848b98f4f49ac5d38c280f51979063612",
-  "license-research.md": "d122b65fdb7e1cc037ec06f01b020ec9094e79be14d0fb5967774e9d0416e66f"
+  "mahoyo-ja-zh-optional.zip": "44edd2c39115f6c7f2538c9666a665d86eba0e266080c3479b6182e32c75ce7c",
+  "license-research.md": "a9c735b599887b299e661bff85806c3e0e05f0a84746f421a1e762c9576f5539"
 }

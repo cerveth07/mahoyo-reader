@@ -7,7 +7,7 @@ def write_manifest(package):
     for name in ('d3d9.dll','mahoyo-learning/local/story.dat','mahoyo-learning/local/provenance.json',
                  'mahoyo-learning/local/StudyBook.exe','mahoyo-learning/local/word-index.dat',
                  'mahoyo-learning/local/NotoSerifSC-Medium.ttf','mahoyo-learning/local/NotoSerifSC-OFL.txt',
-                 'mahoyo-learning/local/shogakukan.zip'):
+                 'mahoyo-learning/local/shogakukan.zip','mahoyo-learning/local/mahoyo-ja-zh-optional.zip'):
         raw=(package/name).read_bytes()
         files.append({'path':name,'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw)})
     doc={'format':'mahoyo-learning-package-v1','files':files}

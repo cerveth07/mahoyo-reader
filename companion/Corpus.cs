@@ -87,7 +87,8 @@ namespace Mahoyo.Book {
         internal static string Gloss(string value) {
             return string.Join("\n",value.Split('\n').Where(s=>!s.StartsWith("辞書形：")&&!s.StartsWith("原作注音：")&&!String.IsNullOrWhiteSpace(s))).Trim();
         }
-        internal static bool Kana(string s){return !String.IsNullOrEmpty(s)&&Regex.IsMatch(s,@"^[ぁ-ゖァ-ヺー]+$");}
+        internal static bool Kana(string s){return !String.IsNullOrEmpty(s)&&Regex.IsMatch(s,@"^[ぁ-ゖァ-ヺーゝゞヽヾ]+$");}
+        internal static bool HasKanji(string s){return Regex.IsMatch(s,@"[㐀-鿿豈-﫿々]|[\uD840-\uD888][\uDC00-\uDFFF]");}
         internal Selection Select(int id,int a,int b) {
             if(id<0||id>=Rows.Length)throw new ArgumentOutOfRangeException("id");
             var row=Rows[id];
@@ -107,7 +108,8 @@ namespace Mahoyo.Book {
                 s.Kana=String.Concat(ts.Take(ts.Count-1).Select(t=>Readings[t.Reading]))+last.Kana;
                 s.Pos=ts.Count==1?last.Pos:"短语";
                 if(Kana(s.Kana))s.Signature="T"+String.Join("\u001e",ts.Select(t=>Lexemes[t.Lex].Key));
-                if(card==null&&ts.Count==1)card=row.Cards.FirstOrDefault(c=>c.A==a&&c.B==ts[0].B&&(c.Level=="N1"||c.Level=="N2"));
+                if(card==null&&ts.Count==1)card=row.Cards.FirstOrDefault(c=>c.A==a&&c.B==ts[0].B&&
+                    (c.Level=="N1"||c.Level=="N2"||c.Level=="N3"||c.Level=="N4"));
             }
             if(card!=null){
                 s.Hint=Gloss(card.Meaning);

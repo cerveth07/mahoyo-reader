@@ -18,10 +18,13 @@ try {
     if(!$PlayerZip){
         & $Python tools/full_game.py; if($LASTEXITCODE){throw 'Full story data build failed'}
         & $Python tools/build_word_index.py; if($LASTEXITCODE){throw 'Word index build failed'}
+        & $Python tools/jlpt_supplement.py; if($LASTEXITCODE){throw 'JLPT supplemental card build failed'}
         & $Python tools/validate_full_game.py; if($LASTEXITCODE){throw 'Full story data validation failed'}
     }
+    Copy-Item -LiteralPath 'dist/mahoyo-ja-zh-optional.zip' -Destination 'package/mahoyo-learning/local' -Force
     & .\companion\Build.ps1; if($LASTEXITCODE){throw 'Study book build failed'}
     & .\build\fp_regression.exe --full-data; if($LASTEXITCODE){throw 'Full native data regression failed'}
+    & .\build\fp_regression.exe --cg-data; if($LASTEXITCODE){throw 'CG caption layout regression failed'}
     & .\build\fp_regression.exe --reading-frame; if($LASTEXITCODE){throw 'D3D9 reading frame regression failed'}
     Copy-Item -Path installer/* -Destination package -Force
     Copy-Item -LiteralPath build/d3d9.dll -Destination package/d3d9.dll -Force
@@ -37,6 +40,7 @@ try {
     }
     New-Item -ItemType Directory -Force package/licenses | Out-Null
     Copy-Item licenses/MinHook-LICENSE.txt,licenses/NotoSerifSC-OFL.txt package/licenses -Force
+    Copy-Item licenses/JLPT-supplement.md package/licenses -Force
     & $Python tools/pack_full_game.py; if($LASTEXITCODE){throw 'ZIP creation failed'}
     & .\setup\Build.ps1
     & $Python tools/pack_full_game.py --release; if($LASTEXITCODE){throw 'Player ZIP creation failed'}

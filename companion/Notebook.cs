@@ -13,7 +13,8 @@ using System.Web.Script.Serialization;
 namespace Mahoyo.Book {
     class Example {public int Row,A,B;public string Form;}
     class Note {
-        public string Id,Base,Kana,Pos,Meaning,Signature;
+        public string Id,Base,Kana,Pos,Meaning,Signature,KanaOverride;
+        [ScriptIgnore] public string DisplayKana {get{return KanaOverride??Kana;}}
         public bool Mastered;
         public int Row=-1,A,B;
         public string Form;
@@ -38,7 +39,8 @@ namespace Mahoyo.Book {
                 r.Header("MHUSER01");revision=r.Text();int size=r.Count(32*1024*1024);
                 var bytes=r.ReadBytes(size);if(bytes.Length!=size)throw new EndOfStreamException();
                 var list=Json.Deserialize<List<Note>>(Wire.Utf8.GetString(bytes));
-                if(list==null||list.Any(n=>n==null||String.IsNullOrEmpty(n.Id)||String.IsNullOrWhiteSpace(n.Meaning)||n.Examples==null))throw new InvalidDataException("生词本文件不完整。");
+                if(list==null||list.Any(n=>n==null||String.IsNullOrEmpty(n.Id)||String.IsNullOrEmpty(n.Base)||n.Meaning==null||n.Examples==null))
+                    throw new InvalidDataException("生词本文件不完整。");
                 return list;
             }
         }
@@ -60,13 +62,28 @@ namespace Mahoyo.Book {
         internal static Note Find(List<Note> notes,Selection s){
             return notes.FirstOrDefault(n=>n.Same(s,true))??notes.FirstOrDefault(n=>s.CanRepeat&&n.Same(s,false));
         }
-        public void Save(Selection s,string meaning,bool local){
-            meaning=meaning.Trim();if(meaning.Length==0||meaning.Length>4000)throw new ArgumentException("请输入 1 到 4000 字的释义。");
+        public void Add(Selection s,string meaning=null){Store(s,meaning??s.Hint,false,null,true,meaning!=null);}
+        public void Save(Selection s,string meaning,bool local,string kana=null){Store(s,meaning,local,kana,false);}
+        static string CheckedMeaning(string value){
+            var text=(value??"").Trim();
+            if(text.Length>4000)throw new ArgumentException("释义最多可填写 4000 字。");
+            return text;
+        }
+        static string ReadingOverride(string value,string original){
+            var kana=value.Trim();
+            if(kana.Length==0||kana==original)return null;
+            if(kana.Length>200||!Corpus.Kana(kana))throw new ArgumentException("请用平假名或片假名填写读音。");
+            return kana;
+        }
+        void Store(Selection s,string meaning,bool local,string kana,bool add,bool fillEmpty=false){
+            meaning=CheckedMeaning(meaning);
             local=local||!s.CanRepeat;
             Change(list=>{
-                var n=list.FirstOrDefault(x=>x.Same(s,local));
-                if(n==null){n=new Note{Id=Guid.NewGuid().ToString("N"),Base=s.Base,Kana=s.Kana,Pos=s.Pos,Signature=s.Signature,Row=local?s.Row:-1,A=s.A,B=s.B,Form=s.Form};list.Add(n);}
-                n.Meaning=meaning;n.Remember(s);
+                var n=add?Find(list,s):list.FirstOrDefault(x=>x.Same(s,local));
+                if(n==null){n=new Note{Id=Guid.NewGuid().ToString("N"),Base=s.Base,Kana=s.Kana,Pos=s.Pos,Signature=s.Signature,Row=local?s.Row:-1,A=s.A,B=s.B,Form=s.Form,Meaning=meaning};list.Add(n);}
+                if(!add||(fillEmpty&&String.IsNullOrWhiteSpace(n.Meaning)))n.Meaning=meaning;
+                if(kana!=null)n.KanaOverride=ReadingOverride(kana,n.Kana);
+                n.Remember(s);
             });
         }
         public void Remember(string id,Selection s){Change(list=>list.First(n=>n.Id==id).Remember(s));}
@@ -83,7 +100,13 @@ namespace Mahoyo.Book {
                     n.Row==removed.Row&&n.A==removed.A&&n.B==removed.B&&n.Form==removed.Form)))list.Add(removed);
             });
         }
-        public void Edit(string id,string value){if(String.IsNullOrWhiteSpace(value)||value.Length>4000)throw new ArgumentException("请输入 1 到 4000 字的释义。");Change(list=>list.First(n=>n.Id==id).Meaning=value.Trim());}
+        public void Edit(string id,string value,string kana=null){
+            Change(list=>{
+                var n=list.First(x=>x.Id==id);
+                n.Meaning=CheckedMeaning(value);
+                if(kana!=null)n.KanaOverride=ReadingOverride(kana,n.Kana);
+            });
+        }
         public List<Hit> Hits(List<Note> list){
             var hits=new List<Hit>();if(list.Count==0)return hits;
             var first=new Dictionary<int,List<KeyValuePair<int,int[]>>>();
@@ -106,7 +129,13 @@ namespace Mahoyo.Book {
             }
             for(int id=0;id<Data.Rows.Length;id++){
                 var r=Data.Rows[id];var where=new Dictionary<long,Hit>();
-                Action<int,int,int,string> add=(a,b,n,y)=>{where[((long)a<<32)|(uint)b]=new Hit{Row=id,A=a,B=b,Note=n,Reading=y};};
+                Action<int,int,int,string> add=(a,b,n,y)=>{
+                    var note=list[n];
+                    var authored=r.Cards.FirstOrDefault(c=>c.A==a&&c.B==b&&c.Level=="原作"&&c.Kana.Length>0);
+                    bool headword=note.Base.Length==b-a&&String.CompareOrdinal(r.Ja,a,note.Base,0,b-a)==0;
+                    var reading=headword&&note.KanaOverride!=null?note.KanaOverride:authored==null?y:authored.Kana;
+                    where[((long)a<<32)|(uint)b]=new Hit{Row=id,A=a,B=b,Note=n,Reading=reading};
+                };
                 for(int k=0;k<r.Tokens.Length;k++){
                     var t=r.Tokens[k];
                     List<int> literal;
@@ -150,7 +179,7 @@ namespace Mahoyo.Book {
         List<Hit> indexedHits;
         void Write(List<Note> list){
             var meta=Wire.Utf8.GetBytes(Json.Serialize(list));
-            var rules=list.Select(n=>new {n.Id,n.Row,n.A,n.B,n.Form,n.Signature,n.Base,n.Kana}).ToArray();
+            var rules=list.Select(n=>new {n.Id,n.Row,n.A,n.B,n.Form,n.Signature,n.Base,n.Kana,n.KanaOverride}).ToArray();
             if(indexedRules==null||!rules.SequenceEqual<object>(indexedRules)){
                 indexedHits=Hits(list);
                 indexedRules=rules;
@@ -158,7 +187,7 @@ namespace Mahoyo.Book {
             var hits=indexedHits;
             Wire.Atomic(FileName,f=>{using(var w=new BinaryWriter(f,Encoding.UTF8,true)){
                 w.Write(Encoding.ASCII.GetBytes("MHUSER01"));w.Text(Data.Digest);w.Write(meta.Length);w.Write(meta);
-                w.Write(list.Count);foreach(var n in list){w.Text(n.Base);w.Text(n.Kana);w.Text(n.Meaning);w.Write(n.Mastered?1:0);w.Write(n.Row>=0?1:0);}
+                w.Write(list.Count);foreach(var n in list){w.Text(n.Base);w.Text(n.DisplayKana);w.Text(n.Meaning);w.Write(n.Mastered?1:0);w.Write(n.Row>=0?1:0);}
                 w.Write(hits.Count);foreach(var h in hits){w.Write(h.Row);w.Write(h.A);w.Write(h.B);w.Write(h.Note);w.Text(h.Reading);}
             }},true);
         }
@@ -293,7 +322,7 @@ namespace Mahoyo.Book {
             var rows=new List<string[]>{new[]{"词条","读音","词性","个人释义","范围","状态","剧情键","所选词形","日文例句","中文译文"}};
             foreach(var n in notes)foreach(var e in n.Examples.DefaultIfEmpty()){
                 var r=e!=null&&e.Row>=0&&e.Row<c.Rows.Length?c.Rows[e.Row]:null;
-                rows.Add(new[]{n.Base,n.Kana,n.Pos,n.Meaning,n.Row>=0?"仅本句":"全游戏",n.Mastered?"已掌握":"学习中",e==null?"":e.Row.ToString(),e==null?"":e.Form,r==null?"":r.Ja,r==null?"":r.Zh});
+                rows.Add(new[]{n.Base,n.DisplayKana,n.Pos,n.Meaning,n.Row>=0?"仅本句":"全游戏",n.Mastered?"已掌握":"学习中",e==null?"":e.Row.ToString(),e==null?"":e.Form,r==null?"":r.Ja,r==null?"":r.Zh});
             }return rows;
         }
         public static string MarkedReading(Corpus corpus,Sentence row,Example word){
