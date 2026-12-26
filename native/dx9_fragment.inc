@@ -413,8 +413,12 @@ LRESULT CALLBACK studyWindowMessage(HWND window,UINT message,WPARAM key,LPARAM i
     static const UINT wordAdded=RegisterWindowMessageW(L"MahoyoYomibito.WordAdded.v1");
     if(wordAdded&&message==wordAdded){
         if(key){
-            if(!refreshPersonal(true))log("Could not reload personal words after adding an entry");
-            notice(L"已加入生词本");++inputGeneration;
+            if(refreshPersonal(true))notice(L"已加入生词本");
+            else {
+                log("Could not reload personal words after adding an entry");
+                notice(L"已保存，生词标记未刷新，请重新打开读本");
+            }
+            ++inputGeneration;
         }else notice(L"加入生词本失败，请重试");
         return 0;
     }
@@ -521,6 +525,39 @@ mh::Box placeTooltip(mh::Box anchor,int cardW,int cardH,int width,int height,
     // A completely occupied page still has the explicit word picker.
     return {};
 }
+// A card can be on the other side of several rows of clickable text.
+// Retain its target only along the path from the word to a visible card edge.
+struct WordCardApproach {
+    float originX=0,originY=0;
+    ULONGLONG progressAt=0;
+    float nearest=INFINITY;
+
+    bool keep(mh::Box card,float x,float y,int padding,ULONGLONG now){
+        if(contains(card,x,y)){
+            nearest=0;
+            progressAt=now;
+            return true;
+        }
+        if(now<progressAt||now-progressAt>=550)return false;
+        auto towardEdge=[padding](float origin,float edge,float point,float crossOrigin,float cross,int lo,int hi){
+            if(edge==origin)return false;
+            const float progress=(point-origin)/(edge-origin);
+            return progress>0.f&&progress<=1.f&&
+                cross>=crossOrigin+(lo-crossOrigin)*progress-padding&&
+                cross<=crossOrigin+(hi-crossOrigin)*progress+padding;
+        };
+        const float edgeX=std::clamp(originX,float(card.l),float(card.r));
+        const float edgeY=std::clamp(originY,float(card.t),float(card.b));
+        if(!towardEdge(originY,edgeY,y,originX,x,card.l,card.r)&&
+           !towardEdge(originX,edgeX,x,originY,y,card.t,card.b))return false;
+        const float dx=x-std::clamp(x,float(card.l),float(card.r));
+        const float dy=y-std::clamp(y,float(card.t),float(card.b));
+        const float distance=std::hypot(dx,dy);
+        if(distance>nearest+padding)return false;
+        if(distance<nearest){nearest=distance;progressAt=now;}
+        return true;
+    }
+};
 constexpr float kPreviousCaptionOpacity=0.30f;
 void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,ULONGLONG now){
     StudyFpScope fp;
@@ -676,11 +713,12 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
     unsigned generation=inputGeneration.load();
     if(page!=dwell.lastPage)exceptionOpen=-1;
     static Word lastWord;
-    static mh::Box lastWordBox{},wordButton{},wordCardBox{};
+    static mh::Box lastWordBox{},wordCardBox{};
+    static WordCardApproach wordApproach;
     static int lastWordId=-1;
     static uint64_t lastWordPage=0;
     static unsigned lastGeneration=0;
-    static ULONGLONG lastWordAt=0,captionSince=0;
+    static ULONGLONG captionSince=0;
     static int captionId=-1;
     static mh::Box shownCard{};
     static ULONGLONG cardSince=0,cardLeft=0;
@@ -694,20 +732,22 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
         shownCard={};cardShown=false;fadeFrom=0;captionId=-1;
     }
     StudyTarget hoveredTarget;
-    if(picking){hovered=nullptr;wordId=-1;lastWordId=-1;wordCardBox={};wordButton={};}
+    if(picking){hovered=nullptr;wordId=-1;}
     if(hovered)hoveredTarget={StudyAction::SaveWord,wordId,{int(hovered->start),int(hovered->end)}};
+    const bool previousCard=active&&!picking&&lastWordId>=0&&lastWordPage==page&&
+        lastGeneration==generation&&wordCardBox.r>wordCardBox.l;
+    const bool sameWord=previousCard&&hovered&&wordId==lastWordId&&
+        hovered->start==lastWord.start&&hovered->end==lastWord.end;
     const bool supplementalReady=supplementalDwell.update(hovered,wordId,mouse,active,page,generation,now);
-    if(hovered&&delayedWord(*hovered)&&!supplementalReady){hovered=nullptr;wordId=-1;}
-    // Keep the card actionable when crossing the gap from the word to its controls.
-    const mh::Box bridge{std::min(lastWordBox.l,wordCardBox.l),std::min(lastWordBox.t,wordCardBox.t),
-                         std::max(lastWordBox.r,wordCardBox.r),std::max(lastWordBox.b,wordCardBox.b)};
-    if(hovered){
-        lastWord=*hovered;lastWordId=wordId;lastWordBox=hoverBox;
-        lastWordAt=now;lastWordPage=page;lastGeneration=generation;
-    }else if(active&&lastWordId>=0&&lastWordPage==page&&lastGeneration==generation&&
-             (contains(wordButton,mx,my)||contains(wordCardBox,mx,my)||(pointed<0&&wordCardBox.r>wordCardBox.l&&contains(bridge,mx,my)&&now>=lastWordAt&&now-lastWordAt<550))){
+    if(hovered&&delayedWord(*hovered)&&!sameWord&&!supplementalReady){hovered=nullptr;wordId=-1;}
+    if(previousCard&&!sameWord&&!contains(orb,mx,my)&&wordApproach.keep(wordCardBox,mx,my,px(12),now)){
         hovered=&lastWord;hoverBox=lastWordBox;wordId=lastWordId;
-    }else {lastWordId=-1;wordButton={};wordCardBox={};}
+    }else if(hovered){
+        lastWord=*hovered;lastWordId=wordId;lastWordBox=hoverBox;
+        lastWordPage=page;lastGeneration=generation;
+        wordApproach={mx,my,now};
+    }else lastWordId=-1;
+    wordCardBox={};
     // Common kanji now have quiet reading cards. They leave sentence dwell active.
     bool wordTakesPriority=hovered&&!delayedWord(*hovered);
     bool reveal=dwell.update(mouse,(!dual&&!wordTakesPriority&&!picking)?pointed:-1,page,generation,now);
@@ -871,7 +911,6 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
         const int tooltipGap=std::max(4,12*scale/100);
         const bool compact=readingBubble(*hovered);
         auto best=placeTooltip(hoverBox,tooltipW,tooltipH,width,screenH,tooltipGap,compact,occupied);
-        wordCardBox={};wordButton={};
         if(best.r>best.l){
             placed=true;shownCard=best;
             const int cardId=hovered==&translated?translationId:wordId;
@@ -894,9 +933,8 @@ void drawReadingFrame(IDirect3DDevice9* d,POINT mouse,RECT client,bool active,UL
                     if(contains(box,mx,my))quad(d,float(box.l),float(box.t),float(box.r-box.l),float(box.b-box.t),withOpacity(reader_palette::argb::HoverTint,cardOpacity));
                     const auto span=action==StudyAction::OpenWord&&originalForm?lemmaSpan:cardSpan;
                     controls.buttons.push_back({box,{action,wordId,span},label});
-                    return box;
                 };
-                wordButton=addAction(editInCard,savedWord(*hovered)?StudyAction::EditWord:StudyAction::AddWord,wordActionLabel(*hovered));
+                addAction(editInCard,savedWord(*hovered)?StudyAction::EditWord:StudyAction::AddWord,wordActionLabel(*hovered));
                 if(extraInCard.r>extraInCard.l){
                     std::wstring label=extraWordLabel(*hovered,originalForm);
                     addAction(extraInCard,originalForm||label==L"查词"?StudyAction::OpenWord:StudyAction::EditWord,label);

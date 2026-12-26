@@ -14,20 +14,64 @@ using System.Reflection;
 namespace Mahoyo.Book {
     // Build the process-private face used by the game's translated story text.
     static class GameType {
+        // The original and Korean-language archives share the 65 sheets used by
+        // this recipe. Pin their lengths and bytes in recipe order, excluding
+        // unrelated language pages. No tile is decoded until verification ends.
+        const string SheetDigest="9739fd251f06578aad95f71ed056f8b3a0cacd9c9697c0e515bd3510485efe3b";
+        static int[] VerifySheets(byte[] game,string[] names,byte[] original){
+            if(game.Length<16||Encoding.ASCII.GetString(game,0,12)!="HUNEXGGEFA10")
+                throw new InvalidDataException("Unsupported game font archive");
+            int count=BitConverter.ToInt32(game,12);
+            if(count<=0||count>8192||count>(game.Length-16)/128)throw new InvalidDataException("Font directory");
+            int data=16+count*128;
+            var needed=new HashSet<string>(names,StringComparer.Ordinal);
+            var entries=new Dictionary<string,int>(StringComparer.Ordinal);
+            for(int pos=16;pos<data;pos+=128){
+                int end=Array.IndexOf(game,(byte)0,pos,96);
+                if(end<=pos)continue;
+                var name=Encoding.ASCII.GetString(game,pos,end-pos);
+                if(!needed.Contains(name))continue;
+                if(entries.ContainsKey(name))throw new InvalidDataException("Duplicate font sheet");
+                entries.Add(name,pos);
+            }
+            int[] offsets=new int[names.Length];
+            using(var hash=SHA256.Create()){
+                long total=0;
+                for(int i=0;i<names.Length;i++){
+                    int pos;
+                    if(!entries.TryGetValue(names[i],out pos))throw new InvalidDataException("Missing font sheet");
+                    int offset=BitConverter.ToInt32(game,pos+96),size=BitConverter.ToInt32(game,pos+100);
+                    total+=size;
+                    if(offset<0||size<32||(long)data+offset+size>game.Length||total>game.Length)
+                        throw new InvalidDataException("Font sheet bounds");
+                    offsets[i]=data+offset;
+                    hash.TransformBlock(game,pos+100,4,null,0);
+                    hash.TransformBlock(game,offsets[i],size,null,0);
+                }
+                hash.TransformFinalBlock(new byte[0],0,0);
+                string digest=BitConverter.ToString(hash.Hash).Replace("-","").ToLowerInvariant();
+                if(digest!=SheetDigest&&!hash.ComputeHash(game).SequenceEqual(original))
+                    throw new InvalidDataException("Unsupported game font sheets");
+            }
+            return offsets;
+        }
         internal static void Make(string archive,string output){
-            byte[] game=File.ReadAllBytes(archive);
+            byte[] game;
+            using(var file=File.OpenRead(archive))
+            using(var input=new BinaryReader(file)){
+                if(file.Length>128*1024*1024)throw new InvalidDataException("Font archive size");
+                game=input.ReadBytes((int)file.Length);
+            }
             using(var source=Assembly.GetExecutingAssembly().GetManifestResourceStream("Mahoyo.FontRecipe"))
             using(var r=new BinaryReader(new GZipStream(source,CompressionMode.Decompress))){
                 if(Encoding.ASCII.GetString(r.ReadBytes(8))!="MHFT0001")throw new InvalidDataException("Font recipe");
-                byte[] digest=r.ReadBytes(32);using(var hash=SHA256.Create())if(!hash.ComputeHash(game).SequenceEqual(digest))throw new InvalidDataException("Unsupported game font archive");
-                byte[] template=r.ReadBytes(r.ReadInt32());var entries=new Dictionary<string,int>();
-                int n=BitConverter.ToInt32(game,12),baseOffset=16+128*n;
-                for(int pos=16;pos<baseOffset;pos+=128){
-                    int end=Array.IndexOf(game,(byte)0,pos,96);
-                    entries.Add(Encoding.ASCII.GetString(game,pos,end-pos),baseOffset+BitConverter.ToInt32(game,pos+96));
-                }
-                var pages=new byte[r.ReadUInt16()][];
-                for(int i=0;i<pages.Length;++i)pages[i]=ReadSheet(game,entries[Encoding.ASCII.GetString(r.ReadBytes(r.ReadByte()))]);
+                byte[] original=r.ReadBytes(32);
+                byte[] template=r.ReadBytes(r.ReadInt32());
+                var names=new string[r.ReadUInt16()];
+                for(int i=0;i<names.Length;i++)names[i]=Encoding.ASCII.GetString(r.ReadBytes(r.ReadByte()));
+                var offsets=VerifySheets(game,names,original);
+                var pages=new byte[names.Length][];
+                for(int i=0;i<pages.Length;++i)pages[i]=ReadSheet(game,offsets[i]);
                 int count=r.ReadUInt16();var glyphs=new List<byte[]>(count+1);var advances=new List<int>(count+1);
                 using(var fallback=new SystemGlyph()){
                     glyphs.Add(TypeContours.Trace(fallback.Draw('□'),73,73));advances.Add(1022);
@@ -49,7 +93,6 @@ namespace Mahoyo.Book {
             }
         }
         // Each supported regular font sheet is one indexed 1024 x 1024 tile.
-        // Archive and recipe are paired by SHA-256 before reading tile offsets.
         static byte[] ReadSheet(byte[] game,int start){
             const int side=1024;int descriptor=start+24;
             if(Encoding.ASCII.GetString(game,start,6)!="mrgd00"||BitConverter.ToUInt16(game,descriptor)!=side||

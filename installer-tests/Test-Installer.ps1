@@ -1,15 +1,17 @@
-param([string]$Workspace=(Split-Path -Parent $PSScriptRoot))
+param([string]$Workspace=(Split-Path -Parent $PSScriptRoot),[string]$GameExe,[string]$OtherGameExe,[string]$Evidence)
 $ErrorActionPreference='Stop'
-$script:expectedGame='7a718cfca3fccafd9d7984e41206473a6152098d6e0f7374c52abf1581b6ad9a'
+if (!$Evidence) { $Evidence=Join-Path ([IO.Path]::GetTempPath()) 'mahoyo-installer-tests' }
+$Evidence=[IO.Path]::GetFullPath($Evidence)
+$Workspace=(Get-Item -LiteralPath $Workspace).FullName
 $script:sourcePackage=Join-Path $Workspace 'package'
-$script:sourceExe=Join-Path $Workspace 'backups\WoH.exe'
-$script:testRoot=Join-Path $PSScriptRoot ('run-'+[Guid]::NewGuid().ToString('N'))
+if (!$GameExe) { $GameExe=Join-Path $Workspace 'backups\WoH.exe' }
+$script:sourceExe=(Get-Item -LiteralPath $GameExe).FullName
+$script:testRoot=Join-Path $Evidence ('run-'+[Guid]::NewGuid().ToString('N').Substring(0,12))
 New-Item -ItemType Directory -Path $script:testRoot | Out-Null
 $script:results=New-Object 'System.Collections.Generic.List[object]'
 
 function Assert-Test($Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
 function Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
-Assert-Test ((Sha $script:sourceExe) -eq $script:expectedGame) 'Original backup EXE identity changed.'
 
 # Load only exact production function ASTs; do not invoke its default game path.
 # This enables deterministic failures at manifest commit without a production test flag.
@@ -27,6 +29,13 @@ foreach ($name in @('Uninstall.ps1')) {
 $script:originalOwnership=(Get-Item Function:\Write-StudyOwnership).ScriptBlock
 $script:originalAtomic=(Get-Item Function:\Set-StudyAtomicFile).ScriptBlock
 $script:originalGameGuard=(Get-Item Function:\Assert-StudyGameClosed).ScriptBlock
+$script:expectedGame=Sha $script:sourceExe
+$fixtureBuild=Get-StudyBuilds | Where-Object { $_.original -eq $script:expectedGame }
+Assert-Test ($null -ne $fixtureBuild) 'Supply a pristine copy of a supported game executable.'
+if ($OtherGameExe) {
+    $otherHash=Sha $OtherGameExe
+    Assert-Test ($otherHash -ne $script:expectedGame -and $otherHash -in (Get-StudyBuilds).original) 'Expected the other supported game build.'
+}
 
 function New-IntegrityManifest([string]$PackageRoot) {
     $entries=@()
@@ -153,6 +162,46 @@ Run-Test 'legacy upgrade preserves settings, personal words, favorites and dicti
     Assert-Test ((Sha (Join-Path $f.game 'mahoyo-learning\settings.ini')) -eq $settings) 'Settings overwritten.'
     Assert-Test ((Sha (Join-Path $f.game 'd3d9.dll')) -eq (Sha (Join-Path $f.package 'd3d9.dll'))) 'Upgrade DLL mismatch.'
 }
+if ($OtherGameExe) {
+    Run-Test 'upgrade across engine builds and disable after another game update' {
+        $f=New-Fixture 'game-update' -Owned
+        $exe=Join-Path $f.game 'WoH.exe'
+        $prefs=Join-Path $f.game 'mahoyo-learning/settings.ini'
+        $settings=Sha $prefs
+        Copy-Item -LiteralPath $OtherGameExe -Destination $exe -Force
+        Install-StudyMod $f.game $f.package | Out-Null
+        $receipt=Get-Content -LiteralPath (Join-Path $f.game 'mahoyo-learning/installed.json') -Raw | ConvertFrom-Json
+        Assert-Test ($receipt.game_sha256 -eq $otherHash -and $receipt.state -eq 'installed') 'Wrong build on receipt.'
+        Copy-Item -LiteralPath $script:sourceExe -Destination $exe -Force
+        Run-Uninstall $f.game
+        Assert-Test (!(Test-Path -LiteralPath (Join-Path $f.game 'd3d9.dll')) -and (Sha $prefs) -eq $settings) 'Disable failed or changed settings.'
+    }
+}
+Run-Test 'unchanged data stays in place and a damaged dictionary is repaired' {
+    $f=New-Fixture 'repair'
+    Install-StudyMod $f.game $f.package | Out-Null
+    $dictionary=Join-Path $f.game 'mahoyo-learning/local/shogakukan.zip'
+    $story=Join-Path $f.game 'mahoyo-learning/local/story.dat'
+    $stamp=[DateTime]::UtcNow.AddDays(-2)
+    [IO.File]::SetLastWriteTimeUtc($story,$stamp)
+    $expected=Sha $dictionary
+    $stream=[IO.File]::OpenWrite($dictionary)
+    try { $stream.WriteByte(0) } finally { $stream.Dispose() }
+    Assert-Test ((Sha $dictionary) -ne $expected) 'Fixture corruption failed.'
+    Install-StudyMod $f.game $f.package | Out-Null
+    Assert-Test ([IO.File]::GetLastWriteTimeUtc($story) -eq $stamp) 'Unchanged data was rewritten.'
+    Assert-Test ((Sha $dictionary) -eq $expected) 'Damaged dictionary not repaired.'
+}
+Run-Test 'unknown game receipt does not authorize replacement even with a matching DLL' {
+    $f=New-Fixture 'untrusted-owner' -Owned
+    $path=Join-Path $f.game 'mahoyo-learning/installed.json'
+    $owner=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    $owner.game_sha256='a'*64
+    $owner | ConvertTo-Json | Set-Content -LiteralPath $path -Encoding UTF8
+    $before=Snapshot $f.game
+    Expect-Failure { Install-StudyMod $f.game $f.package } 'ownership record is invalid' | Out-Null
+    Assert-SnapshotEqual $before $f.game
+}
 Run-Test 'unknown DLL without ownership is rejected unchanged' {
     $f=New-Fixture 'unknown' -Unknown;$before=Snapshot $f.game
     Expect-Failure { Install-StudyMod $f.game $f.package } 'Another d3d9.dll' | Out-Null
@@ -229,7 +278,7 @@ Run-Test 'rollback failure retains pending ownership and recoverable backup; uni
     Expect-Failure { Install-StudyMod $f.game $f.package } 'Recovery backups were retained' | Out-Null
     $owner=Get-Content -LiteralPath (Join-Path $f.game 'mahoyo-learning\installed.json') -Raw | ConvertFrom-Json
     Assert-Test ($owner.state -eq 'installing' -and $owner.previous_dll_sha256 -eq $oldHash) 'Pending old/new ownership lost.'
-    Assert-Test ((@(Get-StudyOwnerHashes $owner $script:expectedGame)) -contains (Sha (Join-Path $f.game 'd3d9.dll'))) 'Active DLL became unowned.'
+    Assert-Test ((@(Get-StudyOwnerHashes $owner)) -contains (Sha (Join-Path $f.game 'd3d9.dll'))) 'Active DLL became unowned.'
     Assert-Test (@(Get-ChildItem -LiteralPath $f.game -Directory -Filter '.mahoyo-learning-install-*').Count -eq 1) 'Recovery backups were removed.'
     Run-Uninstall $f.game
     Assert-Test (-not (Test-Path -LiteralPath (Join-Path $f.game 'd3d9.dll'))) 'Pending-install DLL could not be disabled.'
@@ -241,7 +290,7 @@ Run-Test 'pending ownership also permits disabling the old DLL before replacemen
     Run-Uninstall $f.game
     Assert-Test (-not (Test-Path -LiteralPath (Join-Path $f.game 'd3d9.dll'))) 'Old pending DLL could not be disabled.'
 }
-Run-Test 'build fingerprint: metadata-only variants, upgrade and rejection of image changes' {
+Run-Test 'build fingerprint: metadata, resources, upgrade and rejection of code changes' {
     $f=New-Fixture 'game-image'
     $exe=Join-Path $f.game 'WoH.exe'
     $original=[IO.File]::ReadAllBytes($exe)
@@ -258,7 +307,11 @@ Run-Test 'build fingerprint: metadata-only variants, upgrade and rejection of im
         }
     }
     Check-BuildFixture $original $true
-    $fixture[392]=0x42
+    $pe=$fixtureBuild.pe
+    $fixture[$pe+88]=0x42
+    Check-BuildFixture $fixture $true
+    $fixture[$pe+8]=$fixture[$pe+8] -bxor 1
+    $fixture[$fixtureBuild.resource+256]=$fixture[$fixtureBuild.resource+256] -bxor 1
     Check-BuildFixture $fixture $true
     Install-StudyMod $f.game $f.package | Out-Null
     # A synthetic certificate table checks file layout only. No game process is started.
@@ -266,8 +319,8 @@ Run-Test 'build fingerprint: metadata-only variants, upgrade and rejection of im
     $extended=New-Object byte[] ($size+16)
     $fixture.CopyTo($extended,0)
     $fixture=$extended
-    [BitConverter]::GetBytes([uint32]$size).CopyTo($fixture,472)
-    [BitConverter]::GetBytes([uint32]16).CopyTo($fixture,476)
+    [BitConverter]::GetBytes([uint32]$size).CopyTo($fixture,($pe+168))
+    [BitConverter]::GetBytes([uint32]16).CopyTo($fixture,($pe+172))
     [BitConverter]::GetBytes([uint32]16).CopyTo($fixture,$size)
     [BitConverter]::GetBytes([uint32]0x00020200).CopyTo($fixture,($size+4))
     Check-BuildFixture $fixture $true
@@ -279,7 +332,7 @@ Run-Test 'build fingerprint: metadata-only variants, upgrade and rejection of im
     $fixture[$size]=17
     Check-BuildFixture $fixture $false
     $fixture[$size]=16
-    $fixture[472]=$fixture[472] -bxor 8
+    $fixture[$pe+168]=$fixture[$pe+168] -bxor 8
     Check-BuildFixture $fixture $false
     $fixture=New-Object byte[] ($size+1)
     $original.CopyTo($fixture,0)
@@ -325,6 +378,7 @@ Run-Test 'actual PowerShell entry and both CMD wrappers preserve exit codes' {
 
 $failed=@($script:results | Where-Object { -not $_.passed })
 $report=[ordered]@{powershell=$PSVersionTable.PSVersion.ToString();test_root=$script:testRoot;production_exe_never_executed=$true;installed_game_not_modified=$true;tests=$script:results.ToArray();passed=$script:results.Count-$failed.Count;failed=$failed.Count;installer_sha256=(Sha (Join-Path $script:sourcePackage 'Install.ps1'));uninstaller_sha256=(Sha (Join-Path $script:sourcePackage 'Uninstall.ps1'))}
-$report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'test-results.json') -Encoding UTF8
-Write-Output ('RESULT '+$report.passed+' passed, '+$report.failed+' failed; report: '+(Join-Path $PSScriptRoot 'test-results.json'))
+$report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $Evidence 'test-results.json') -Encoding UTF8
+Write-Output ('RESULT '+$report.passed+' passed, '+$report.failed+' failed; report: '+(Join-Path $Evidence 'test-results.json'))
 if ($failed.Count) { exit 1 }
+exit 0

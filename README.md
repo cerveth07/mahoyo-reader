@@ -5,7 +5,9 @@
 
 ## 安装
 
-从本仓库的发行版（Releases）下载 `魔夜读本-Windows全游戏版.zip` 并完整解压。退出游戏，打开「魔夜读本安装器.exe」，选择游戏目录并点击「安装读本」。从 Steam 启动游戏，在设置里选择「日本語」。读本支持 Steam Windows x64 Build 13060638。
+下载 [v1.2 Windows 全游戏版](https://github.com/cerveth07/mahoyo-reader/releases/download/v1.2/Mahoyo-Reader-Windows-Full.zip) 并完整解压。退出游戏，打开「魔夜读本安装器.exe」，选择游戏目录并点击「安装读本」。从 Steam 启动游戏，在设置里选择「日本語」。支持 Steam Windows x64 Build 27223256 和 13060638。
+
+**Steam 更新后读本消失**　打开 [v1.2 安装器](https://github.com/cerveth07/mahoyo-reader/releases/tag/v1.2)，点「重新安装」。学习记录和设置会保留。新版沿用 v1.1 的语料与词索引，修复跨过其他行去点「加入生词本」时原词卡消失的问题。
 
 小学馆《中日・日中統合辞書》和 Tomoshi 日中词典随读本安装，在词卡上点「查词」或「补释义」即可离线使用。
 

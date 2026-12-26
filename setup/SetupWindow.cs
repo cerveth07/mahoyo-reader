@@ -8,6 +8,7 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("魔夜读本安装器")]
 [assembly: AssemblyProduct("魔夜读本")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace Mahoyo.Book {
     static class SetupProgram {
@@ -39,7 +40,7 @@ namespace Mahoyo.Book {
             Text="魔夜读本 · 安装与卸载";
             Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Heading("安装与卸载");
-            Caption("《魔法使之夜》双语阅读 MOD");
+            Caption("《魔法使之夜》双语阅读 MOD · v1.2");
             Rule();
             var folderLabel=LabelRow("游戏目录",25);
             folderLabel.Font=ReaderStyle.Label;
@@ -94,6 +95,8 @@ namespace Mahoyo.Book {
             try {target=SetupPackage.GameFolder(pathBox.Text);state=SetupPackage.Inspect(target);}
             catch(Exception ex) {target="";state=SetupState.Missing;lastError=ex.Message;}
             switch(state) {
+                case SetupState.Upgrade:
+                    Say("可升级至 v1.2","退出游戏后点「重新安装」，即可更新读本并保留原有学习记录和设置。",false); break;
                 case SetupState.Installed:
                     Say("已安装","可以重新安装或卸载读本。卸载后，生词、收藏、批注和设置都会保留。",false); break;
                 case SetupState.Pending:
@@ -124,7 +127,7 @@ namespace Mahoyo.Book {
 
         void ControlsForState() {
             browse.Enabled=!working;pathBox.ReadOnly=working;
-            bool installed=state==SetupState.Installed || state==SetupState.Pending;
+            bool installed=state==SetupState.Installed || state==SetupState.Upgrade || state==SetupState.Pending;
             install.Text=installed?"重新安装":"安装读本";
             install.Enabled=!working && state!=SetupState.Missing && state!=SetupState.Conflict;
             uninstall.Enabled=!working && installed;

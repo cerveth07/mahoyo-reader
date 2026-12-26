@@ -2,10 +2,11 @@
 $ErrorActionPreference='Stop'
 $project=Split-Path -Parent $PSScriptRoot
 if (!$SetupPath) {$SetupPath=Join-Path $project 'dist/魔夜读本安装器.exe'}
-if (!$Evidence) {$Evidence=Join-Path $project 'build/setup-window-evidence'}
+if (!$Evidence) {$Evidence=Join-Path ([IO.Path]::GetTempPath()) 'mahoyo-setup-window'}
+$Evidence=[IO.Path]::GetFullPath($Evidence)
 [void][IO.Directory]::CreateDirectory($Evidence)
 $original=(Get-Item -LiteralPath $GameExe).FullName
-$fixture=Join-Path $project ('build/setup-ui-'+[Guid]::NewGuid().ToString('N'))
+$fixture=Join-Path $Evidence ('setup-ui-'+[Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($fixture)
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
@@ -149,12 +150,22 @@ try {
     }
     $markers['settings.ini']=HashFile (Join-Path $mod 'settings.ini')
     $receipt=Join-Path $mod 'installed.json'
-    $previous=(Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).installed_at
+    $legacy=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+    Expect ($legacy.reader_version -eq '1.2') 'Missing reader version.'
+    $previous=$legacy.installed_at
+    Close-Setup
+    $legacy.PSObject.Properties.Remove('reader_version')
+    $legacy.game_sha256=if($legacy.game_sha256 -like '59ba*'){'7a718cfca3fccafd9d7984e41206473a6152098d6e0f7374c52abf1581b6ad9a'}else{'59ba31018c67aa022e78b6e42ab131440bed65f46e1eee645fe159d9b3694482'}
+    $legacy | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding UTF8
+    Launch $valid;Await-Label '可升级至 v1.2';Capture '升级提示.png'
     Invoke-Button '重新安装'
     Await-Label '安装完成' {
         $now=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
-        $now.state -eq 'installed' -and $now.installed_at -ne $previous
+        $now.state -eq 'installed' -and $now.installed_at -ne $previous -and $now.reader_version -eq '1.2'
     }
+    $results+='upgrade after a Steam game update and repair of a legacy receipt'
+    Close-Setup;Launch $valid;Await-Label '已安装'
+    Invoke-Button '重新安装';Await-Label '安装完成'
     foreach($name in $markers.Keys){Expect ((HashFile (Join-Path $mod $name)) -eq $markers[$name]) ('Reinstall changed '+$name)}
     $results+='reinstall and exact preservation of all five study files'
     Invoke-Button '卸载读本';Await-Label '卸载完成'

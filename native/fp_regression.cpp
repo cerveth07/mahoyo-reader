@@ -205,6 +205,13 @@ bool favoritesRegression(){
 
 int main(int argc,char**argv){
     if(argc==2 && std::string(argv[1])=="--check-game-build")return matchesSupportedBuild(L"WoH.exe")?0:1;
+    if(argc==2 && std::string(argv[1])=="--check-notebook"){
+        modRoot=L"mahoyo-learning";
+        if(!loadData()||GetFileAttributesW(L"mahoyo-learning\\personal-words.dat")==INVALID_FILE_ATTRIBUTES||
+           !refreshPersonal(true))return 17;
+        printf("Personal notebook: %zu entries, %zu matching story records.\n",personalNotes.size(),personalHits.size());
+        return 0;
+    }
     if(argc==2 && std::string(argv[1])=="--reading-frame")return readingFrameRegression()?0:14;
     if(argc==2 && std::string(argv[1])=="--cg-data")return cgCaptionDataRegression()?0:15;
     if(argc==3 && std::string(argv[1])=="--cg-frames")return cgFrameRegression(argv[2])?0:16;

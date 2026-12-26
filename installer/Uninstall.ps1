@@ -31,8 +31,9 @@ if (-not (Test-Path -LiteralPath $dll)) { Write-Output 'The study DLL is already
 if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw 'The DLL path is not a file; no file was changed.' }
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw 'No study-mod ownership record; no file was changed.' }
 $owner=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
-$expectedGame='7a718cfca3fccafd9d7984e41206473a6152098d6e0f7374c52abf1581b6ad9a'
-if ($owner.sample -notin @('chapter01','full-game') -or $owner.game_sha256 -ne $expectedGame -or
+$knownGames=@('7a718cfca3fccafd9d7984e41206473a6152098d6e0f7374c52abf1581b6ad9a',
+              '59ba31018c67aa022e78b6e42ab131440bed65f46e1eee645fe159d9b3694482')
+if ($owner.sample -notin @('chapter01','full-game') -or $owner.game_sha256 -notin $knownGames -or
     [string]$owner.dll_sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid ownership record; no file was changed.' }
 if ($owner.format -and $owner.format -ne 'mahoyo-learning-installed-v2') { throw 'Unsupported ownership record; no file was changed.' }
 $state=[string]$owner.state

@@ -105,10 +105,15 @@ bool readingFrameRegression(){
     layer.pageAnnotations={annotation};
     const RECT client{0,0,720,360};
     int wordBaselineInk=0;
-    auto frame=[&](int x,int y,ULONGLONG tick,D3DCOLOR backdrop=0xff000000){
+    constexpr D3DCOLOR mixedBackground=0xff303439;
+    auto frame=[&](int x,int y,ULONGLONG tick,D3DCOLOR backdrop=0xff000000,bool active=true){
         device->Clear(0,nullptr,D3DCLEAR_TARGET,backdrop,1.f,0);
+        if(backdrop==mixedBackground){
+            D3DRECT lightHalf{360,0,720,360};
+            device->Clear(1,&lightHalf,D3DCLEAR_TARGET,0xffede9df,1.f,0);
+        }
         if(FAILED(device->BeginScene()))return -1;
-        drawReadingFrame(device,{x,y},client,true,tick);
+        drawReadingFrame(device,{x,y},client,active,tick);
         device->EndScene();
         if(FAILED(device->GetRenderTargetData(target,copy)))return -1;
         D3DLOCKED_RECT lock{};if(FAILED(copy->LockRect(&lock,nullptr,D3DLOCK_READONLY)))return -1;
@@ -470,11 +475,117 @@ bool readingFrameRegression(){
     ok&=std::any_of(inputFrame.buttons.begin(),inputFrame.buttons.end(),[](const auto& b){return b.target.action==StudyAction::PickLine;});
     ok&=glyphAt(inputFrame,kanaId,310,51).action==StudyAction::None;
     SendMessageW(window,WM_KEYDOWN,VK_ESCAPE,0);ok&=!choosingWord;
-    std::filesystem::remove(scratch/L"personal-words.dat");std::filesystem::remove(scratch/L"local/story.dat");std::filesystem::remove(scratch/L"local");refreshPersonal();
-    std::filesystem::remove(scratch/L"favorites.tsv");std::filesystem::remove(scratch/L"settings.ini");reloadCollectedIds();std::filesystem::remove(scratch);
+    std::filesystem::remove(scratch/L"personal-words.dat");refreshPersonal();
+    std::filesystem::remove(scratch/L"favorites.tsv");std::filesystem::remove(scratch/L"settings.ini");reloadCollectedIds();
     shelfNotice.clear();noticeStart=noticeUntil=0;
     layer.bitmapEmpty=true;frame(260,51,start+6000);ok&=inputFrame.buttons.empty();
+    // The word card opens below both lines. The path to its controls crosses
+    // a second row, including a different word with its own immediate card.
+    layer.bitmapEmpty=false;
+    const int otherId=id+1;
+    Word otherWord=word;
+    otherWord.start=0;otherWord.end=1;otherWord.term=records.at(otherId).clean.substr(0,1);
+    Annotation multiline;
+    multiline.sentenceRows={{{10,22,710,56},id},{{10,80,710,116},otherId}};
+    multiline.words={{{330,22,390,56},word,id},{{305,92,560,116},otherWord,otherId}};
+    layer.pageAnnotations={multiline};
+    auto addButton=[&](int recordId){
+        return std::find_if(inputFrame.buttons.begin(),inputFrame.buttons.end(),[&](const auto& b){
+            return b.target.action==StudyAction::AddWord&&b.target.id==recordId;
+        });
+    };
+    bool acrossRows=true;
+    ULONGLONG tick=start+7000;
+    for(D3DCOLOR background:{D3DCOLOR(0xff14181d),D3DCOLOR(0xffede9df),mixedBackground}){
+        frame(360,40,tick+=1000,background);
+        auto first=addButton(id);
+        if(first==inputFrame.buttons.end()||first->box.t-editInCard.t<116){acrossRows=false;break;}
+        const StudyButton original=*first;
+        auto originalActive=[&](){
+            auto live=addButton(id);
+            return live!=inputFrame.buttons.end()&&sameButton(*live,original)&&
+                live->target.span==WordSpan{int(word.start),int(word.end)}&&inputFrame.underPointer.id==id;
+        };
+        for(int y:{67,88,105,121}){
+            frame(360,y,tick+=200,background);
+            acrossRows&=originalActive();
+        }
+        const int x=(original.box.l+original.box.r)/2,y=(original.box.t+original.box.b)/2;
+        frame(x,y,tick+=200,background);
+        acrossRows&=originalActive();
+        frame(530,104,tick+=20,background);
+        acrossRows&=addButton(id)==inputFrame.buttons.end()&&addButton(otherId)!=inputFrame.buttons.end();
+        frame(360,40,tick+=20,background);
+        frame(360,104,tick+=100,background);
+        acrossRows&=originalActive();
+        frame(360,104,tick+=600,background);
+        acrossRows&=addButton(id)==inputFrame.buttons.end()&&addButton(otherId)!=inputFrame.buttons.end();
+        frame(360,40,tick+=20,background);
+        frame(360,88,tick+=100,background,false);
+        acrossRows&=addButton(id)==inputFrame.buttons.end();
+        frame(360,40,tick+=20,background);
+        acrossRows&=originalActive();
+        ++inputGeneration;
+        frame(360,104,tick+=40,background);
+        acrossRows&=addButton(id)==inputFrame.buttons.end()&&addButton(otherId)!=inputFrame.buttons.end();
+    }
+    puts(acrossRows?"Multiline word card traversal and release passed on dark, light and mixed frames.":"Multiline word card traversal FAILED");
+    ok&=acrossRows;
+    // Send a real button click through the game's command path and read the
+    // resulting StudyBook index back from this test's private directory.
+    for(auto name:{L"word-index.dat",L"StudyBook.exe"})
+        std::filesystem::copy_file(std::filesystem::path(L"package/mahoyo-learning/local")/name,scratch/L"local"/name);
+    frame(360,40,tick+=1000,mixedBackground);
+    frame(360,89,tick+=200,mixedBackground);
+    frame(360,105,tick+=200,mixedBackground);
+    auto found=addButton(id);
+    bool savedOriginal=false;
+    if(found!=inputFrame.buttons.end()){
+        const auto box=found->box;
+        frame((box.l+box.r)/2,(box.t+box.b)/2,tick+=200,mixedBackground);
+        found=addButton(id);
+        if(found!=inputFrame.buttons.end()&&registerReadingButtons()){
+            ReadingButtonWindow button;button.button=*found;button.invisible=true;
+            const auto before=inputGeneration.load();
+            button.window=CreateWindowExW(WS_EX_TOOLWINDOW,buttonClass,L"",WS_POPUP,0,0,box.r-box.l,box.b-box.t,
+                window,nullptr,moduleHandle,&button);
+            if(!button.window)return false;
+            const auto center=MAKELPARAM((box.r-box.l)/2,(box.b-box.t)/2);
+            SendMessageW(button.window,WM_LBUTTONDOWN,MK_LBUTTON,center);
+            SendMessageW(button.window,WM_LBUTTONUP,0,center);
+            DestroyWindow(button.window);
+            MSG reply{};
+            const UINT added=RegisterWindowMessageW(L"MahoyoYomibito.WordAdded.v1");
+            const auto deadline=GetTickCount64()+10000;
+            while(GetTickCount64()<deadline){
+                if(PeekMessageW(&reply,window,added,added,PM_REMOVE)){
+                    DispatchMessageW(&reply);
+                    const auto saved=personalHits.find(id);
+                    savedOriginal=reply.wParam&&inputGeneration==before+1&&shelfNotice==L"已加入生词本"&&
+                        saved!=personalHits.end()&&std::any_of(saved->second.begin(),saved->second.end(),[&](const auto& hit){
+                            return hit.start==int(word.start)&&hit.end==int(word.end);
+                        })&&std::filesystem::exists(scratch/L"personal-words.dat");
+                    break;
+                }
+                Sleep(20);
+            }
+        }
+    }
+    puts(savedOriginal?"Cross-row Add Word persisted the original selection through StudyBook.":"Cross-row Add Word persistence FAILED");
+    ok&=savedOriginal;
     clearReadingTextures();releaseTooltip();layers.clear();copy->Release();target->Release();device->Release();api->Release();DestroyWindow(window);
+    // The companion exits on its next timer tick after the game window closes.
+    std::error_code ec;
+    for(int attempt=0;attempt<100;++attempt){
+        std::filesystem::remove(scratch/L"local/StudyBook.exe",ec);
+        if(!ec)break;
+        Sleep(50);
+    }
+    ok&=!ec;
+    for(auto path:{L"personal-words.dat",L"local/word-index.dat",L"local/story.dat",L"local",L""}){
+        std::filesystem::remove(scratch/path,ec);
+        ok&=!ec;
+    }
     puts(ok?"D3D9 word and caption dwell, personal kana hover from managed storage, orb drag/persistence and menu layout, F8/F9/F10 and cleanup passed.":"Reading frame test FAILED");
     return ok;
 }

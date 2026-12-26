@@ -67,17 +67,38 @@ void writeRuntimeAudit(bool force=false){
     if(FILE*f=_wfopen(temp.c_str(),L"wb")){const char*json=MahoyoStudyDebugJson();fwrite(json,1,strlen(json),f);fclose(f);MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING);}
 }
 void log(const char* msg){if(logFile){fprintf(logFile,"%llu %s\n",GetTickCount64(),msg);fflush(logFile);}}
-// Build 13060638 ends exactly at the end of its last section. Its original PE
-// checksum and certificate-directory fields are zero. All other bytes, including
-// every other PE header field, must hash to the original build fingerprint.
+// Each row describes one verified engine. Offsets into the file are fixed by
+// the row, never taken from a section table supplied by an unknown executable.
+struct GameBuild {
+    unsigned id;
+    DWORD pe,imageBytes,resourceOffset,resourceBytes;
+    const char* engineHash;
+    uintptr_t textVtable,bitmapCreate,layout,compose,lock,unlock;
+    uintptr_t layoutReturns[2],lockReturn;
+};
+constexpr GameBuild builds[]={
+    {13060638,304,6237464,5853696,133632,
+     "4e8e01b7dc14d7da0ca95c898110e016538a1552712377eeaf119bbd8d0595e9",
+     0x229de8,0x52780,0x7f920,0x80f40,0x99c00,0x99d10,{0x836d0,0x83b62},0x81056},
+    {27223256,312,5970504,5557248,138240,
+     "dcb37c0c560bd1bb99cf966005ff7d74e5c1f9329d7f8dad1d78d53ce3f0369d",
+     0x20c528,0x50d60,0x7ac00,0x7c4f0,0x968b0,0x969c0,{0x7f29f,0x7f728},0x7c604},
+};
+const GameBuild* gameBuild=nullptr;
+
 bool hashGameImage(HANDLE file,BCRYPT_HASH_HANDLE hash,decltype(&BCryptHashData) update){
-    constexpr DWORD imageBytes=6237464,checksumOffset=392,certificateDirectory=472;
     LARGE_INTEGER size{};
-    if(!GetFileSizeEx(file,&size)||size.QuadPart<imageBytes||size.QuadPart>imageBytes+32*1024*1024)return false;
+    if(!GetFileSizeEx(file,&size)||size.QuadPart<64||size.QuadPart>40*1024*1024)return false;
     std::vector<uint8_t> bytes(static_cast<size_t>(size.QuadPart));
     DWORD read=0;
     if(!ReadFile(file,bytes.data(),static_cast<DWORD>(bytes.size()),&read,nullptr)||read!=bytes.size())return false;
     auto u32=[&](size_t pos){uint32_t n;memcpy(&n,bytes.data()+pos,sizeof(n));return n;};
+    const auto pe=u32(60);
+    const GameBuild* profile=nullptr;
+    for(const auto& build:builds)if(build.pe==pe)profile=&build;
+    if(!profile)return false;
+    const DWORD imageBytes=profile->imageBytes,certificateDirectory=pe+168;
+    if(bytes.size()<imageBytes||bytes.size()>imageBytes+32*1024*1024)return false;
     const auto tail=bytes.size()-imageBytes;
     if(u32(certificateDirectory)!=(tail?imageBytes:0)||u32(certificateDirectory+4)!=tail)return false;
     for(size_t pos=imageBytes;pos<bytes.size();){
@@ -90,8 +111,12 @@ bool hashGameImage(HANDLE file,BCRYPT_HASH_HANDLE hash,decltype(&BCryptHashData)
         if(padded>remaining)return false;
         pos+=padded;
     }
-    std::fill_n(bytes.data()+checksumOffset,4,0);
+    // Allow timestamp, checksum, certificate and in-place .rsrc updates.
+    // Section layout, code and all engine data still have to match exactly.
+    std::fill_n(bytes.data()+pe+8,4,0);
+    std::fill_n(bytes.data()+pe+88,4,0);
     std::fill_n(bytes.data()+certificateDirectory,8,0);
+    std::fill_n(bytes.data()+profile->resourceOffset,profile->resourceBytes,0);
     return update(hash,bytes.data(),imageBytes,0)>=0;
 }
 bool sha256File(const wchar_t*path,std::array<uint8_t,32>&digest,bool gameImage=false){
@@ -102,13 +127,16 @@ bool sha256File(const wchar_t*path,std::array<uint8_t,32>&digest,bool gameImage=
     if(open&&close&&property&&create&&update&&finish&&destroy&&open(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0){DWORD size=0,received=0;if(property(algorithm,BCRYPT_OBJECT_LENGTH,(PUCHAR)&size,sizeof(size),&received,0)>=0&&size&&size<=1024*1024){std::vector<uint8_t>object(size);if(create(algorithm,&hash,object.data(),size,nullptr,0,0)>=0){file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);if(file!=INVALID_HANDLE_VALUE){if(gameImage)ok=hashGameImage(file,hash,update);else{std::array<uint8_t,65536>buffer{};ok=true;for(;;){DWORD count=0;if(!ReadFile(file,buffer.data(),(DWORD)buffer.size(),&count,nullptr)){ok=false;break;}if(!count)break;if(update(hash,buffer.data(),count,0)<0){ok=false;break;}}}if(ok)ok=finish(hash,digest.data(),(ULONG)digest.size(),0)>=0;}destroy(hash);hash=nullptr;}}}
     if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);if(algorithm)close(algorithm,0);FreeLibrary(dll);return ok;
 }
-bool matchesSupportedBuild(const wchar_t*path){
-    std::array<uint8_t,32>digest{};if(!sha256File(path,digest,true))return false;
-    constexpr char expected[]="7a718cfca3fccafd9d7984e41206473a6152098d6e0f7374c52abf1581b6ad9a";const char hex[]="0123456789abcdef";std::string actual;for(auto b:digest){actual+=hex[b>>4];actual+=hex[b&15];}return actual==expected;
+const GameBuild* matchesSupportedBuild(const wchar_t*path){
+    std::array<uint8_t,32>digest{};if(!sha256File(path,digest,true))return nullptr;
+    const char hex[]="0123456789abcdef";std::string actual;
+    for(auto b:digest){actual+=hex[b>>4];actual+=hex[b&15];}
+    for(const auto& build:builds)if(actual==build.engineHash)return &build;
+    return nullptr;
 }
-bool supportedExecutable(){
+const GameBuild* supportedExecutable(){
     wchar_t path[32768];DWORD length=GetModuleFileNameW(nullptr,path,32768);
-    return length&&length<32768&&matchesSupportedBuild(path);
+    return length&&length<32768?matchesSupportedBuild(path):nullptr;
 }
 bool readable(const void* address,size_t n){
     if(!address||!n)return false;
@@ -423,7 +451,7 @@ bool nativeBitmap(void* bitmap,const mh::Raster& image){
     if(image.w<1||image.h<1||image.w>4096||image.h>256||image.pixels.size()!=(size_t)image.w*image.h)return false;
     auto v=read<void**>(bitmap);if(!readable(v,16))return false;
     using Create=int(__fastcall*)(void*,uint32_t,uint32_t,uint32_t,uint32_t);
-    auto create=(Create)read<void*>(v,8);if((uintptr_t)create!=gameBase+0x52780)return false;
+    auto create=(Create)read<void*>(v,8);if(!gameBuild||(uintptr_t)create!=gameBase+gameBuild->bitmapCreate)return false;
     if(create(bitmap,image.w,image.h,2,1))return false;
     auto p=read<uint8_t*>(bitmap,0x90);int pitch=read<int>(bitmap,0x98);
     if(!p||pitch<image.w*4||!readable(p,(size_t)pitch*image.h))return false;
@@ -563,7 +591,8 @@ void discardSnapshot(void*self,bool clearPage=false){std::lock_guard<std::recurs
 int __fastcall onLayout(void* self,const wchar_t* text,uint32_t mode){
     if(!ready||!text||!readable(text,2))return nativeLayout(self,text,mode);
     auto caller=(uintptr_t)__builtin_return_address(0)-gameBase;
-    if((caller!=0x836d0&&caller!=0x83b62)||(uintptr_t)read<void*>(self)!=gameBase+0x229de8)return nativeLayout(self,text,mode);
+    if((caller!=gameBuild->layoutReturns[0]&&caller!=gameBuild->layoutReturns[1])||
+       (uintptr_t)read<void*>(self)!=gameBase+gameBuild->textVtable)return nativeLayout(self,text,mode);
     auto key=nativeString((uint8_t*)self+0x98);auto ids=idsIn(key);if(ids.empty()){discardSnapshot(self,key.find(L'$')!=key.npos);return nativeLayout(self,text,mode);}
     layoutAttempts++;std::wstring input;bool terminated=false;for(size_t i=0;i<16384&&readable(text+i,2);i++){if(!text[i]){terminated=true;break;}input+=text[i];}if(!terminated){layoutSkipped++;discardSnapshot(self,true);return nativeLayout(self,text,mode);}
     auto clean=plain(input);Snapshot next;next.input=clean;next.annotation.owner=self;size_t cursor=0;
@@ -659,7 +688,7 @@ void auditInk(const Layer&l){
     fputs("]}\n",f);fclose(f);
 }
 int __fastcall onLock(void*self,uint8_t**pixels,int*pitch){
-    bool targetLock=(uintptr_t)__builtin_return_address(0)==gameBase+0x81056;
+    bool targetLock=(uintptr_t)__builtin_return_address(0)==gameBase+gameBuild->lockReturn;
     int ret=nativeLock(self,pixels,pitch);
     if(ret||!pixels||!pitch||!*pixels)return ret;
     std::lock_guard<std::recursive_mutex>guard(stateMutex);
@@ -728,9 +757,56 @@ int __fastcall onUnlock(void* self){
     return nativeUnlock(self);
 }
 
-bool hookAt(uintptr_t rva,void*replacement,void**original,const uint8_t*sig,size_t n){
-    void*address=(void*)(gameBase+rva);if(!readable(address,n)||memcmp(address,sig,n)){log("Game code signature differs: study hooks disabled");return false;}
-    return MH_CreateHook(address,replacement,original)==MH_OK;
+bool validStudySites(const GameBuild& build){
+    auto matches=[](uintptr_t rva,std::initializer_list<uint8_t> signature){
+        auto p=(const void*)(gameBase+rva);
+        return readable(p,signature.size())&&!memcmp(p,signature.begin(),signature.size());
+    };
+    if(build.id==13060638){
+        return matches(build.lockReturn-6,{0x49,0x8b,0xce,0xff,0x50,0x28})&&
+            matches(build.layout,{0x4c,0x8b,0xdc,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x83,0xec,0x78})&&
+            matches(build.compose,{0x48,0x8b,0xc4,0x55,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57})&&
+            matches(build.lock,{0x40,0x53,0x56,0x57,0x48,0x83,0xec,0x70})&&
+            matches(build.unlock,{0x40,0x53,0x48,0x83,0xec,0x20,0x83,0x79,0x40,0x00});
+    }
+    if(build.id!=27223256)return false;
+    // Verify the loaded runtime before registering anything. Both layout
+    // callers must lead to the same entry; no approximate function search.
+    for(auto rva:{build.layout,build.compose,build.lock,build.unlock,build.bitmapCreate}){
+        DWORD64 base=0;
+        auto entry=RtlLookupFunctionEntry(gameBase+rva,&base,nullptr);
+        if(!entry||base!=gameBase||entry->BeginAddress!=rva)return false;
+    }
+    auto table=(const uintptr_t*)(gameBase+build.textVtable);
+    if(!readable(table,4*sizeof(*table))||table[2]!=gameBase+0x7b790||table[3]!=gameBase+0x7eff0)return false;
+    for(auto ret:build.layoutReturns){
+        if(!matches(ret-5,{0xe8})||ret+read<int32_t>((void*)(gameBase+ret-4))!=build.layout)return false;
+    }
+    const auto call=(const uint8_t*)(gameBase+build.lockReturn-3);
+    return readable(call,3)&&call[0]==0xff&&(call[1]&0xf8)==0x50&&call[2]==0x28;
+}
+bool installStudyHooks(const GameBuild& build){
+    struct Hook{uintptr_t rva;void* replacement;void** original;};
+    Hook hooks[]={{build.layout,(void*)onLayout,(void**)&nativeLayout},
+                  {build.compose,(void*)onCompose,(void**)&nativeCompose},
+                  {build.lock,(void*)onLock,(void**)&nativeLock},
+                  {build.unlock,(void*)onUnlock,(void**)&nativeUnlock}};
+    if(MH_Initialize()!=MH_OK){disabledReason="native_hook_init";return false;}
+    size_t created=0;
+    for(auto& hook:hooks){
+        if(MH_CreateHook((void*)(gameBase+hook.rva),hook.replacement,hook.original)!=MH_OK)break;
+        ++created;
+    }
+    if(created==std::size(hooks)&&MH_EnableHook(MH_ALL_HOOKS)==MH_OK)return true;
+    disabledReason=created==std::size(hooks)?"native_hook_enable":"native_hook_install";
+    while(created){
+        auto& hook=hooks[--created];
+        auto address=(void*)(gameBase+hook.rva);
+        MH_DisableHook(address);
+        MH_RemoveHook(address);
+    }
+    MH_Uninitialize();
+    return false;
 }
 #include "notebook.inc"
 void loadOrbPosition();
@@ -753,18 +829,16 @@ void initialize(){
     if(auditLayouts){auditFile=_wfopen((modRoot+L"\\layout-audit.jsonl").c_str(),L"ab");if(auditFile){fprintf(auditFile,"{\"session\":%lu,\"tick\":%llu}\n",GetCurrentProcessId(),GetTickCount64());fflush(auditFile);}}
     if(!reserveSpace){reserveSpace=1;log("reserve_ruby_space=0 is deprecated; required native caption slots remain enabled");}
     if(!GetPrivateProfileIntW(L"study",L"enabled",1,ini.c_str())){disabledReason="disabled_by_setting";return;}
-    if(!supportedExecutable()){disabledReason="unsupported_executable";log("Executable SHA-256 differs or could not be read; native study hooks disabled");return;}
-    const uint8_t lockCall[]={0x49,0x8b,0xce,0xff,0x50,0x28};if(!readable((void*)(gameBase+0x81050),sizeof(lockCall))||memcmp((void*)(gameBase+0x81050),lockCall,sizeof(lockCall))){disabledReason="lock_call_signature";return;}
+    gameBuild=supportedExecutable();
+    if(!gameBuild){disabledReason="unsupported_executable";log("Unrecognized WoH.exe engine; reader disabled. Check for an updated release.");return;}
+    log(("Mahoyo Reader v1.2: verified engine build "+std::to_string(gameBuild->id)).c_str());
+    if(!validStudySites(*gameBuild)){disabledReason="native_hook_signature";log("Loaded engine differs from the expected text layout; reader disabled");return;}
     if(!loadData()){disabledReason="invalid_local_data";return;}
-    mh::loadJapaneseUiFace(ini);loadOrbPosition();refreshPersonal();reloadCollectedIds();reloadAnnotatedIds();
-    if(MH_Initialize()!=MH_OK)return;
-    const uint8_t a[]={0x4c,0x8b,0xdc,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x83,0xec,0x78};
-    const uint8_t b[]={0x48,0x8b,0xc4,0x55,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57};
-    const uint8_t c[]={0x40,0x53,0x56,0x57,0x48,0x83,0xec,0x70};
-    const uint8_t d[]={0x40,0x53,0x48,0x83,0xec,0x20,0x83,0x79,0x40,0x00};
-    auto removeNativeHooks=[](){for(uintptr_t rva:{0x7f920,0x80f40,0x99c00,0x99d10}){MH_DisableHook((void*)(gameBase+rva));MH_RemoveHook((void*)(gameBase+rva));}};
-    if(!hookAt(0x7f920,(void*)onLayout,(void**)&nativeLayout,a,sizeof(a))||!hookAt(0x80f40,(void*)onCompose,(void**)&nativeCompose,b,sizeof(b))||!hookAt(0x99c00,(void*)onLock,(void**)&nativeLock,c,sizeof(c))||!hookAt(0x99d10,(void*)onUnlock,(void**)&nativeUnlock,d,sizeof(d))){removeNativeHooks();disabledReason="native_hook_signature";return;}
-    if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){removeNativeHooks();disabledReason="native_hook_enable";log("Native study hooks could not be enabled; game remains unchanged");return;}ready=true;disabledReason="";log("Native study hooks installed; waiting for Japanese story text");
+    mh::loadJapaneseUiFace(ini);loadOrbPosition();
+    if(!refreshPersonal())log("Personal words could not be loaded; the original file was preserved");
+    reloadCollectedIds();reloadAnnotatedIds();
+    if(!installStudyHooks(*gameBuild)){log(disabledReason);return;}
+    ready=true;disabledReason="";log("Native study hooks installed; waiting for Japanese story text");
 }
 
 int readerWindowDpi(HWND window){
@@ -790,7 +864,9 @@ extern "C" __declspec(dllexport) const char* WINAPI MahoyoStudyDebugJson(){
     StudyFpScope fp;
     static thread_local std::string result;
     std::lock_guard<std::recursive_mutex>guard(stateMutex);std::ostringstream out;
-    out<<"{\"ready\":"<<(ready?"true":"false")<<",\"disabledReason\":\""<<disabledReason<<"\",\"debugDrawsEnabled\":"<<(debugDrawCapture?"true":"false")<<",\"frame\":"<<frameNo<<",\"dualMode\":"<<(inlineTranslation?"true":"false")<<",\"revealedId\":"<<debugRevealed<<",\"snapshots\":"<<snapshots.size()<<",\"overlayCalls\":"<<debugOverlayCalls<<",\"hoverStart\":"<<debugHoverStart<<",\"quadHR\":"<<debugQuadHR<<",\"beginHR\":"<<debugBeginHR<<",\"popupW\":"<<tooltipW<<",\"popupH\":"<<tooltipH<<",\"coverage\":{\"attempts\":"<<layoutAttempts<<",\"skipped\":"<<layoutSkipped<<",\"originalLayoutAudit\":"<<(auditOriginalLayout?"true":"false")<<",\"seen\":[";
+    out<<"{\"ready\":"<<(ready?"true":"false")
+       <<",\"engineBuild\":"<<(gameBuild?gameBuild->id:0)<<",\"personalNotes\":"<<personalNotes.size()
+       <<",\"disabledReason\":\""<<disabledReason<<"\",\"debugDrawsEnabled\":"<<(debugDrawCapture?"true":"false")<<",\"frame\":"<<frameNo<<",\"dualMode\":"<<(inlineTranslation?"true":"false")<<",\"revealedId\":"<<debugRevealed<<",\"snapshots\":"<<snapshots.size()<<",\"overlayCalls\":"<<debugOverlayCalls<<",\"hoverStart\":"<<debugHoverStart<<",\"quadHR\":"<<debugQuadHR<<",\"beginHR\":"<<debugBeginHR<<",\"popupW\":"<<tooltipW<<",\"popupH\":"<<tooltipH<<",\"coverage\":{\"attempts\":"<<layoutAttempts<<",\"skipped\":"<<layoutSkipped<<",\"originalLayoutAudit\":"<<(auditOriginalLayout?"true":"false")<<",\"seen\":[";
     bool comma=false;for(int id:layoutSeen){if(comma)out<<',';comma=true;out<<id;}out<<"],\"native\":[";comma=false;for(int id:nativeSeen){if(comma)out<<',';comma=true;out<<id;}out<<"],\"incomplete\":[";comma=false;for(int id:layoutIncomplete){if(comma)out<<',';comma=true;out<<id;}out<<"]},\"layers\":[";comma=false;
     for(auto&[p,l]:layers){if(comma)out<<',';comma=true;out<<"{\"native\":\""<<p<<"\",\"w\":"<<l.w<<",\"h\":"<<l.h<<",\"mapped\":"<<(l.mapping.valid?"true":"false")<<",\"drawn\":"<<l.drawn<<",\"drawnAlpha\":"<<l.drawnAlpha<<",\"occludedFrame\":"<<l.occludedFrame<<",\"retainedTextures\":"<<l.ownedTextures.size()<<",\"surfaces\":"<<l.surfaces.size()<<",\"composites\":"<<l.composites.size()<<",\"matrix\":["<<l.mapping.a<<','<<l.mapping.b<<','<<l.mapping.c<<','<<l.mapping.d<<','<<l.mapping.e<<','<<l.mapping.f<<"],\"records\":[";bool ca=false;D3DSURFACE_DESC desc{};if(l.mapping.valid&&l.drawn+1>=frameNo){desc.Width=l.gpuW;desc.Height=l.gpuH;}
         for(auto&a:l.pageAnnotations){if(ca)out<<',';ca=true;out<<"{\"id\":"<<a.firstId<<",\"captions\":"<<(a.readingInk?a.readingInk->size():a.chinese.size())<<",\"native\":"<<(a.nativeCaptions?"true":"false")<<",\"words\":[";bool cw=false;
@@ -805,7 +881,11 @@ static FARPROC systemD3D(const char* name){
     return realD3D?GetProcAddress(realD3D,name):nullptr;
 }
 extern "C" __declspec(dllexport) IDirect3D9* WINAPI Direct3DCreate9(UINT version){
-    auto f=(IDirect3D9*(WINAPI*)(UINT))systemD3D("Direct3DCreate9");if(!f)return nullptr;auto d=f(version);initialize();if(d&&ready)installCreateDevice(d);return d;
+    auto f=(IDirect3D9*(WINAPI*)(UINT))systemD3D("Direct3DCreate9");if(!f)return nullptr;auto d=f(version);
+    initialize();
+    writeRuntimeAudit(true);
+    if(d&&ready)installCreateDevice(d);
+    return d;
 }
 extern "C" __declspec(dllexport) HRESULT WINAPI Direct3DCreate9Ex(UINT version,IDirect3D9Ex**out){auto f=(HRESULT(WINAPI*)(UINT,IDirect3D9Ex**))systemD3D("Direct3DCreate9Ex");return f?f(version,out):E_FAIL;}
 extern "C" __declspec(dllexport) int WINAPI D3DPERF_BeginEvent(D3DCOLOR c,LPCWSTR s){auto f=(int(WINAPI*)(D3DCOLOR,LPCWSTR))systemD3D("D3DPERF_BeginEvent");return f?f(c,s):0;}

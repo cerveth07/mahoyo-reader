@@ -13,11 +13,14 @@ using System.Collections.Generic;
 using Microsoft.Win32;
 
 namespace Mahoyo.Book {
-    enum SetupState { Missing, Ready, Disabled, Installed, Pending, Conflict }
+    enum SetupState { Missing, Ready, Disabled, Upgrade, Installed, Pending, Conflict }
 
     static class SetupPackage {
         const string Resource = "Mahoyo.Setup.FullGameZip";
-        const string GameHash = "7a718cfca3fccafd9d7984e41206473a6152098d6e0f7374c52abf1581b6ad9a";
+        static readonly HashSet<string> KnownGames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "7a718cfca3fccafd9d7984e41206473a6152098d6e0f7374c52abf1581b6ad9a",
+            "59ba31018c67aa022e78b6e42ab131440bed65f46e1eee645fe159d9b3694482"
+        };
         const string ArchiveRoot = "mahoyo-yomibito/";
         const string TempPrefix = "Mahoyo-Yomibito-Setup-";
 
@@ -80,13 +83,15 @@ namespace Mahoyo.Book {
             try {
                 var record = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(receipt));
                 string family=Field(record,"sample"), format=Field(record,"format"), state=Field(record,"state");
-                if ((family!="full-game" && family!="chapter01") || Field(record,"game_sha256")!=GameHash ||
+                if ((family!="full-game" && family!="chapter01") || !KnownGames.Contains(Field(record,"game_sha256")) ||
                     (format!="" && format!="mahoyo-learning-installed-v2") ||
                     (state!="" && state!="installed" && state!="installing")) return SetupState.Conflict;
                 using(var stream = File.OpenRead(dll)) {
                     string hash = Digest(stream);
-                    if (hash.Equals(Field(record,"dll_sha256"),StringComparison.OrdinalIgnoreCase))
-                        return state=="installing" ? SetupState.Pending : SetupState.Installed;
+                    if (hash.Equals(Field(record,"dll_sha256"),StringComparison.OrdinalIgnoreCase)) {
+                        if (state=="installing") return SetupState.Pending;
+                        return Field(record,"reader_version")=="" ? SetupState.Upgrade : SetupState.Installed;
+                    }
                     if (state=="installing" && hash.Equals(Field(record,"previous_dll_sha256"),StringComparison.OrdinalIgnoreCase))
                         return SetupState.Pending;
                 }
@@ -115,7 +120,7 @@ namespace Mahoyo.Book {
 
         internal static string FriendlyError(string log) {
             if (log.IndexOf("Close the game",StringComparison.OrdinalIgnoreCase)>=0) return "请先退出《魔法使之夜》，再试一次。";
-            if (log.Contains("different game executable")) return "这个游戏版本与读本不兼容。当前支持 Steam Windows 版 Build 13060638。";
+            if (log.Contains("different game executable")) return "未识别此版本的 WoH.exe。支持 Steam Windows 版 Build 13060638 和 27223256。请在「运行详情」中查看文件指纹。";
             if (log.Contains("ownership") || log.Contains("another program") || log.Contains("Another d3d9.dll")) return "游戏目录中的 d3d9.dll 归属不符。请检查已有 MOD。";
             if (log.Contains("denied") || log.Contains("拒绝访问")) return "写入游戏目录时被拒绝。请检查该目录的写入权限后重试。";
             if (log.Contains("integrity") || log.Contains("manifest has") || log.Contains("missing")) return "安装文件未通过完整性检查，请重新取得安装器。";

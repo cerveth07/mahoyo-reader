@@ -32,8 +32,21 @@ function Assert-StudyGameClosed {
     }
 }
 
-function Get-StudyOwnerHashes($Owner, [string]$ExpectedGameHash) {
-    if ($Owner.sample -notin @('chapter01','full-game') -or $Owner.game_sha256 -ne $ExpectedGameHash -or
+function Get-StudyBuilds {
+    # Keep in sync with native/mod.cpp. The original EXE hash is a stable
+    # receipt ID, even if an update changes only the icon or signing metadata.
+    @(
+        @{id=13060638; pe=304; size=6237464; resource=5853696; resourceSize=133632
+          engine='4e8e01b7dc14d7da0ca95c898110e016538a1552712377eeaf119bbd8d0595e9'
+          original='7a718cfca3fccafd9d7984e41206473a6152098d6e0f7374c52abf1581b6ad9a'}
+        @{id=27223256; pe=312; size=5970504; resource=5557248; resourceSize=138240
+          engine='dcb37c0c560bd1bb99cf966005ff7d74e5c1f9329d7f8dad1d78d53ce3f0369d'
+          original='59ba31018c67aa022e78b6e42ab131440bed65f46e1eee645fe159d9b3694482'}
+    )
+}
+
+function Get-StudyOwnerHashes($Owner) {
+    if ($Owner.sample -notin @('chapter01','full-game') -or $Owner.game_sha256 -notin (Get-StudyBuilds).original -or
         [string]$Owner.dll_sha256 -notmatch '^[0-9a-fA-F]{64}$') {
         throw 'The installed ownership record is invalid; no DLL was overwritten.'
     }
@@ -127,19 +140,21 @@ function Remove-StudyTransaction([string]$TransactionRoot, [string]$GameRoot) {
 }
 
 function Get-StudyGameImageHash([string]$Exe) {
-    # Fixed offsets for Build 13060638 only. Its checksum and certificate entry
-    # were zero and its last section ended at EOF. Hash every other original byte.
-    $imageBytes=6237464
     $file=[IO.File]::OpenRead($Exe)
     try {
-        if ($file.Length -lt $imageBytes -or $file.Length -gt ($imageBytes+32MB)) { return }
+        if ($file.Length -lt 64 -or $file.Length -gt 40MB) { return }
         $reader=New-Object IO.BinaryReader($file)
         $bytes=$reader.ReadBytes([int]$file.Length)
         if ($bytes.Length -ne $file.Length) { return }
     } finally { $file.Dispose() }
+    $pe=[BitConverter]::ToUInt32($bytes,60)
+    $build=Get-StudyBuilds | Where-Object { $_.pe -eq $pe }
+    if (!$build) { return }
+    $imageBytes=$build.size
+    if ($bytes.Length -lt $imageBytes -or $bytes.Length -gt ($imageBytes+32MB)) { return }
     $tail=$bytes.Length-$imageBytes
     $offset=if ($tail) { $imageBytes } else { 0 }
-    if ([BitConverter]::ToUInt32($bytes,472) -ne $offset -or [BitConverter]::ToUInt32($bytes,476) -ne $tail) { return }
+    if ([BitConverter]::ToUInt32($bytes,$pe+168) -ne $offset -or [BitConverter]::ToUInt32($bytes,$pe+172) -ne $tail) { return }
     for ($pos=$imageBytes; $pos -lt $bytes.Length; $pos+=$padded) {
         $remaining=$bytes.Length-$pos
         if ($remaining -lt 8) { return }
@@ -148,19 +163,22 @@ function Get-StudyGameImageHash([string]$Exe) {
         $padded=($length+7) -band (-8L)
         if ($padded -gt $remaining) { return }
     }
-    [Array]::Clear($bytes,392,4)
-    [Array]::Clear($bytes,472,8)
+    [Array]::Clear($bytes,$pe+8,4)
+    [Array]::Clear($bytes,$pe+88,4)
+    [Array]::Clear($bytes,$pe+168,8)
+    [Array]::Clear($bytes,$build.resource,$build.resourceSize)
     $sha=[Security.Cryptography.SHA256]::Create()
-    try { return [BitConverter]::ToString($sha.ComputeHash($bytes,0,$imageBytes)).Replace('-','').ToLowerInvariant() }
+    try { $engine=[BitConverter]::ToString($sha.ComputeHash($bytes,0,$imageBytes)).Replace('-','') }
     finally { $sha.Dispose() }
+    if ($engine -eq $build.engine) { return $build.original }
 }
 function Assert-StudyGameVersion([string]$GameRoot) {
     $exe=Join-Path $GameRoot 'WoH.exe'
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'WoH.exe was not found in the selected game directory.' }
     $imageHash=Get-StudyGameImageHash $exe
-    if ($imageHash -ne '7a718cfca3fccafd9d7984e41206473a6152098d6e0f7374c52abf1581b6ad9a') {
+    if (!$imageHash) {
         $actual=Get-StudySha256 $exe
-        throw "This package targets a different game executable. WoH.exe SHA-256: $actual. Verified build: 13060638."
+        throw "This package targets a different game executable. WoH.exe SHA-256: $actual. Verified builds: 13060638, 27223256."
     }
     return $imageHash
 }
@@ -189,7 +207,7 @@ function Install-StudyMod([string]$SelectedGamePath, [string]$PackageRoot) {
     if (Test-Path -LiteralPath $destination -PathType Leaf) {
         if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw 'Another d3d9.dll is already installed. It was not overwritten.' }
         $old = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
-        $accepted = @(Get-StudyOwnerHashes $old $expected)
+        $accepted = @(Get-StudyOwnerHashes $old)
         $previousHash = Get-StudySha256 $destination
         if ($accepted -notcontains $previousHash) { throw 'The installed DLL was changed by another program. It was not overwritten.' }
     }
@@ -215,6 +233,15 @@ function Install-StudyMod([string]$SelectedGamePath, [string]$PackageRoot) {
             throw ('The target file path is occupied by a directory: ' + $target.destination)
         }
     }
+    # Do not stage, back up or replace byte-identical assets on a repair.
+    # The complete incoming package and DLL ownership have already been checked.
+    $targets = @($targets | Where-Object {
+        $entry=$package.files[$_.relative]
+        !$entry -or $_.relative -eq 'd3d9.dll' -or
+            !(Test-Path -LiteralPath $_.destination -PathType Leaf) -or
+            (Get-Item -LiteralPath $_.destination).Length -ne $entry.bytes -or
+            (Get-StudySha256 $_.destination) -ne $entry.sha256
+    })
 
     $transactionRoot = Join-Path $gameRoot ('.mahoyo-learning-install-' + [Guid]::NewGuid().ToString('N'))
     $changed = New-Object 'System.Collections.Generic.List[object]'
@@ -245,7 +272,7 @@ function Install-StudyMod([string]$SelectedGamePath, [string]$PackageRoot) {
         New-Item -ItemType Directory -Path $localRoot -Force | Out-Null
         Assert-StudyGameClosed
         $record = [ordered]@{
-            format='mahoyo-learning-installed-v2'; sample='full-game'; state='installing'
+            format='mahoyo-learning-installed-v2'; sample='full-game'; state='installing'; reader_version='1.2'
             dll_sha256=$package.files['d3d9.dll'].sha256; game_sha256=$expected
             package_manifest_sha256=$package.manifest_sha256; installed_at=(Get-Date).ToString('o')
         }
@@ -297,8 +324,9 @@ function Install-StudyMod([string]$SelectedGamePath, [string]$PackageRoot) {
 if ($CheckVersion) {
     $hash=Assert-StudyGameVersion $GamePath
     $actual=Get-StudySha256 (Join-Path $GamePath 'WoH.exe')
-    Write-Output "WoH.exe matches the verified Windows build 13060638. File SHA-256: $actual"
-    if ($actual -ne $hash) { Write-Output "Same game image with different PE metadata. Build fingerprint: $hash" }
+    $build=Get-StudyBuilds | Where-Object { $_.original -eq $hash }
+    Write-Output "WoH.exe matches the verified Windows engine build $($build.id). File SHA-256: $actual"
+    if ($actual -ne $hash) { Write-Output "Only PE metadata or resources differ. Original build fingerprint: $hash" }
     return
 }
 if ($DictionaryPack) {
